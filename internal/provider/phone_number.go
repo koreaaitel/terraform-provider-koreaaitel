@@ -26,6 +26,11 @@ var forbiddenFriendlyNameCharacters = regexp.MustCompile(`[\p{Cc}\p{Zl}\p{Zp}\x{
 
 const pendingNumberState = "pending_phone_number"
 
+const (
+	recordingEnabledAttribute         = "recording_enabled"
+	rejectCallerIDRestrictedAttribute = "reject_caller_id_restricted"
+)
+
 type phoneNumberType string
 
 const (
@@ -56,10 +61,13 @@ type phoneNumberResource struct {
 }
 
 type phoneNumberModel struct {
-	AccountID    types.String `tfsdk:"account_id"`
-	Number       types.String `tfsdk:"number"`
-	FriendlyName types.String `tfsdk:"friendly_name"`
-	Type         types.String `tfsdk:"type"`
+	AccountID                types.String `tfsdk:"account_id"`
+	Number                   types.String `tfsdk:"number"`
+	FriendlyName             types.String `tfsdk:"friendly_name"`
+	Type                     types.String `tfsdk:"type"`
+	Routing                  types.Object `tfsdk:"inbound_routing"`
+	RecordingEnabled         types.Bool   `tfsdk:"recording_enabled"`
+	RejectCallerIDRestricted types.Bool   `tfsdk:"reject_caller_id_restricted"`
 }
 
 func (*phoneNumberResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -77,9 +85,10 @@ func (numberType phoneNumberType) matches(number string) bool {
 
 func (*phoneNumberResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Version:     1,
+		Version:     3,
 		Description: "070 번호, 대표번호, 050 안심번호, 080 수신자부담 번호 중 한 개를 발급합니다. 리소스를 삭제하면 번호를 반납합니다.",
 		Attributes: map[string]schema.Attribute{
+			inboundRoutingAttribute: inboundRoutingSchema(),
 			"type": schema.StringAttribute{
 				Optional:      true,
 				Computed:      true,
@@ -98,37 +107,54 @@ func (*phoneNumberResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Computed:    true,
 				Description: "번호의 별칭입니다. 최대 50자입니다. 생략하면 기존 별칭을 유지하고, 빈 문자열을 지정하면 지웁니다.",
 			},
+			recordingEnabledAttribute: schema.BoolAttribute{
+				Optional:    true,
+				Computed:    true,
+				Description: "이 번호의 통화 녹음 설정입니다. 생략하면 현재 값을 유지합니다. 계정에서 통화 녹음을 끄면 번호 설정과 관계없이 녹음하지 않습니다.",
+			},
+			rejectCallerIDRestrictedAttribute: schema.BoolAttribute{
+				Optional:    true,
+				Computed:    true,
+				Description: "발신번호가 표시제한된 수신 통화를 거절합니다. 생략하면 현재 값을 유지합니다.",
+			},
 		},
 	}
 }
 
 func (*phoneNumberResource) UpgradeState(_ context.Context) map[int64]resource.StateUpgrader {
-	return map[int64]resource.StateUpgrader{
-		0: {
-			PriorSchema: &schema.Schema{Attributes: map[string]schema.Attribute{
-				"account_id":    schema.StringAttribute{Computed: true},
-				"number":        schema.StringAttribute{Computed: true},
-				"friendly_name": schema.StringAttribute{Optional: true, Computed: true},
-			}},
+	upgraders := make(map[int64]resource.StateUpgrader, 3)
+	for _, version := range []int64{0, 1, 2} {
+		prior := &schema.Schema{Attributes: map[string]schema.Attribute{
+			"account_id":    schema.StringAttribute{Computed: true},
+			"number":        schema.StringAttribute{Computed: true},
+			"friendly_name": schema.StringAttribute{Optional: true, Computed: true},
+		}}
+		if version >= 1 {
+			prior.Attributes["type"] = schema.StringAttribute{Optional: true, Computed: true}
+		}
+		if version == 2 {
+			prior.Attributes[inboundRoutingAttribute] = inboundRoutingSchema()
+		}
+		upgraders[version] = resource.StateUpgrader{
+			PriorSchema: prior,
 			StateUpgrader: func(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
-				var old struct {
-					AccountID    types.String `tfsdk:"account_id"`
-					Number       types.String `tfsdk:"number"`
-					FriendlyName types.String `tfsdk:"friendly_name"`
+				model := phoneNumberModel{Type: types.StringValue(string(didNumber)), Routing: types.ObjectNull(inboundRoutingTypes)}
+				resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("account_id"), &model.AccountID)...)
+				resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("number"), &model.Number)...)
+				resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("friendly_name"), &model.FriendlyName)...)
+				if version >= 1 {
+					resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("type"), &model.Type)...)
 				}
-				resp.Diagnostics.Append(req.State.Get(ctx, &old)...)
-				if resp.Diagnostics.HasError() {
-					return
+				if version == 2 {
+					resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root(inboundRoutingAttribute), &model.Routing)...)
 				}
-				resp.Diagnostics.Append(resp.State.Set(ctx, phoneNumberModel{
-					AccountID:    old.AccountID,
-					Number:       old.Number,
-					FriendlyName: old.FriendlyName,
-					Type:         types.StringValue(string(didNumber)),
-				})...)
+				if !resp.Diagnostics.HasError() {
+					resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+				}
 			},
-		},
+		}
 	}
+	return upgraders
 }
 
 func trimFriendlyName(value string) string {
@@ -147,6 +173,8 @@ func (*phoneNumberResource) ValidateConfig(ctx context.Context, req resource.Val
 			resp.Diagnostics.AddAttributeError(typePath, "번호 유형이 올바르지 않습니다.", phoneNumberTypeHelp)
 		}
 	}
+
+	validateInboundRouting(ctx, req, resp, numberType)
 
 	namePath := path.Root("friendly_name")
 	var name types.String
@@ -210,8 +238,17 @@ func (r *phoneNumberResource) Create(ctx context.Context, req resource.CreateReq
 
 	// 발급 확인 대기 상태를 저장해 다음 apply에서 추가 발급을 막는다.
 	state.Number = types.StringNull()
+	if state.Routing.IsUnknown() {
+		state.Routing = types.ObjectNull(inboundRoutingTypes)
+	}
 	if state.FriendlyName.IsUnknown() {
 		state.FriendlyName = types.StringNull()
+	}
+	if state.RecordingEnabled.IsUnknown() {
+		state.RecordingEnabled = types.BoolNull()
+	}
+	if state.RejectCallerIDRestricted.IsUnknown() {
+		state.RejectCallerIDRestricted = types.BoolNull()
 	}
 	encoded, encodeErr := json.Marshal(pending.pendingIssue)
 	if encodeErr != nil {
@@ -231,6 +268,8 @@ func (r *phoneNumberResource) Create(ctx context.Context, req resource.CreateReq
 
 func (r *phoneNumberResource) finishIssuing(ctx context.Context, state *phoneNumberModel, record phoneNumber, diagnostics *diag.Diagnostics) {
 	state.Number = types.StringValue(record.Number)
+	r.finishNumberOptions(ctx, state, record, diagnostics)
+	r.finishRouting(ctx, state, record, diagnostics)
 	if state.FriendlyName.IsNull() || state.FriendlyName.IsUnknown() {
 		state.FriendlyName = types.StringValue(record.FriendlyName)
 		return
@@ -249,9 +288,10 @@ func (*phoneNumberResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
-	var state, plan phoneNumberModel
+	var state, plan, config phoneNumberModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() || !state.Type.Equal(plan.Type) {
 		return
 	}
@@ -260,15 +300,33 @@ func (*phoneNumberResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	plan.AccountID = state.AccountID
 	if state.Number.IsNull() {
 		plan.Number = types.StringUnknown()
-		var configuredName types.String
-		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("friendly_name"), &configuredName)...)
-		if configuredName.IsNull() {
+		if config.FriendlyName.IsNull() {
 			plan.FriendlyName = types.StringUnknown()
+		}
+		if config.RecordingEnabled.IsNull() {
+			plan.RecordingEnabled = types.BoolUnknown()
+		}
+		if config.RejectCallerIDRestricted.IsNull() {
+			plan.RejectCallerIDRestricted = types.BoolUnknown()
 		}
 	} else {
 		plan.Number = state.Number
+		if config.FriendlyName.IsNull() {
+			plan.FriendlyName = state.FriendlyName
+		}
+		if config.Routing.IsNull() {
+			plan.Routing = state.Routing
+		}
+		if config.RecordingEnabled.IsNull() {
+			plan.RecordingEnabled = state.RecordingEnabled
+		}
+		if config.RejectCallerIDRestricted.IsNull() {
+			plan.RejectCallerIDRestricted = state.RejectCallerIDRestricted
+		}
 	}
-	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
+	if !resp.Diagnostics.HasError() {
+		resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
+	}
 }
 
 func (r *phoneNumberResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -295,6 +353,13 @@ func (r *phoneNumberResource) Read(ctx context.Context, req resource.ReadRequest
 		resp.Diagnostics.AddError(numberType.label()+"를 조회하지 못했습니다.", err.Error())
 		return
 	}
+	route, err := r.client.readInboundRouting(ctx, numberType, current)
+	if err != nil {
+		resp.Diagnostics.AddError("인바운드 착신을 조회하지 못했습니다.", err.Error())
+		return
+	}
+	state.Routing = route.value()
+	state.readNumberOptions(current.phoneNumberOptions)
 	if state.FriendlyName.IsNull() || trimFriendlyName(state.FriendlyName.ValueString()) != current.FriendlyName {
 		state.FriendlyName = types.StringValue(current.FriendlyName)
 	}
@@ -316,10 +381,9 @@ func (r *phoneNumberResource) getNumber(ctx context.Context, numberType phoneNum
 }
 
 func (r *phoneNumberResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var state phoneNumberModel
+	var state, plan phoneNumberModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	var plannedName types.String
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("friendly_name"), &plannedName)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -328,7 +392,19 @@ func (r *phoneNumberResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 	numberType := phoneNumberType(state.Type.ValueString())
+	plannedName, plannedRouting := plan.FriendlyName, plan.Routing
 	if !state.Number.IsNull() {
+		// 개별 설정 요청 중 하나가 실패해도 앞서 완료된 변경을 기록한다.
+		defer func() {
+			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		}()
+		if !plannedRouting.IsNull() && !plannedRouting.IsUnknown() && !plannedRouting.Equal(state.Routing) {
+			if err := r.client.updateInboundRouting(ctx, numberType, state.Number.ValueString(), parseInboundRoute(plannedRouting)); err != nil {
+				resp.Diagnostics.AddError("인바운드 착신을 수정하지 못했습니다.", err.Error())
+				return
+			}
+			state.Routing = plannedRouting
+		}
 		if !plannedName.IsNull() && !plannedName.IsUnknown() {
 			name := trimFriendlyName(plannedName.ValueString())
 			if name != trimFriendlyName(state.FriendlyName.ValueString()) {
@@ -339,7 +415,15 @@ func (r *phoneNumberResource) Update(ctx context.Context, req resource.UpdateReq
 			}
 			state.FriendlyName = plannedName
 		}
-		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		options := plan.changedNumberOptions(state)
+		if !options.empty() {
+			if _, err := r.client.updateNumberOptions(ctx, state.Number.ValueString(), options); err != nil {
+				resp.Diagnostics.AddError("번호의 통화 설정을 수정하지 못했습니다.", err.Error())
+				return
+			}
+			state.RecordingEnabled = plan.RecordingEnabled
+			state.RejectCallerIDRestricted = plan.RejectCallerIDRestricted
+		}
 		return
 	}
 	if numberType != didNumber {
@@ -377,6 +461,15 @@ func (r *phoneNumberResource) Update(ctx context.Context, req resource.UpdateReq
 			if !plannedName.IsUnknown() {
 				state.FriendlyName = plannedName
 			}
+			if !plannedRouting.IsUnknown() {
+				state.Routing = plannedRouting
+			}
+			if !plan.RecordingEnabled.IsUnknown() {
+				state.RecordingEnabled = plan.RecordingEnabled
+			}
+			if !plan.RejectCallerIDRestricted.IsUnknown() {
+				state.RejectCallerIDRestricted = plan.RejectCallerIDRestricted
+			}
 			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 			if !resp.Diagnostics.HasError() {
 				resp.Diagnostics.AddWarning("070 번호 발급 내역 확인 필요", err.Error())
@@ -387,6 +480,9 @@ func (r *phoneNumberResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 	state.FriendlyName = plannedName
+	state.Routing = plannedRouting
+	state.RecordingEnabled = plan.RecordingEnabled
+	state.RejectCallerIDRestricted = plan.RejectCallerIDRestricted
 	r.finishIssuing(ctx, &state, number, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	if !resp.Diagnostics.HasError() {
@@ -437,10 +533,18 @@ func (r *phoneNumberResource) ImportState(ctx context.Context, req resource.Impo
 		resp.Diagnostics.AddError(numberType.label()+"를 가져오지 못했습니다.", err.Error())
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &phoneNumberModel{
+	route, err := r.client.readInboundRouting(ctx, numberType, record)
+	if err != nil {
+		resp.Diagnostics.AddError("인바운드 착신을 조회하지 못했습니다.", err.Error())
+		return
+	}
+	model := phoneNumberModel{
+		Routing:      route.value(),
 		AccountID:    types.StringValue(accountID),
 		Number:       types.StringValue(record.Number),
 		FriendlyName: types.StringValue(record.FriendlyName),
 		Type:         types.StringValue(string(numberType)),
-	})...)
+	}
+	model.readNumberOptions(record.phoneNumberOptions)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
 }

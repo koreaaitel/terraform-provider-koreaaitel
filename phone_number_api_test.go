@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -40,6 +41,11 @@ type numberAPIResponse struct {
 	issuedNumber string
 }
 
+type testNumberOptions struct {
+	RecordingEnabled         bool `json:"recordingEnabled"`
+	RejectCallerIDRestricted bool `json:"rejectCallerIdRestricted"`
+}
+
 type numberAPIFixture struct {
 	mu             sync.Mutex
 	pool           []string
@@ -48,6 +54,8 @@ type numberAPIFixture struct {
 	responses      map[numberAPIRequest][]numberAPIResponse
 	candidates     []string
 	automaticPools map[string][]string
+	routing        map[string]map[string]string
+	options        map[string]testNumberOptions
 }
 
 func newNumberScenario(t *testing.T, pool ...string) (*numberAPIFixture, *terraformWorkspace) {
@@ -58,10 +66,34 @@ func newNumberScenario(t *testing.T, pool ...string) (*numberAPIFixture, *terraf
 		requests:       make(map[numberAPIRequest]int),
 		responses:      make(map[numberAPIRequest][]numberAPIResponse),
 		automaticPools: make(map[string][]string),
+		routing:        make(map[string]map[string]string),
+		options:        make(map[string]testNumberOptions),
 	}
 	server := httptest.NewServer(http.HandlerFunc(fixture.serveHTTP))
 	t.Cleanup(server.Close)
 	return fixture, newTerraformHarness(t, server.URL).workspace(t)
+}
+
+func (f *numberAPIFixture) setOptions(number string, options testNumberOptions) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.options[number] = options
+}
+
+func (f *numberAPIFixture) requireOptions(t *testing.T, number string, want testNumberOptions) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if got := f.numberOptions(number); got != want {
+		t.Fatalf("API options for %s = %+v, want %+v", number, got, want)
+	}
+}
+
+func (f *numberAPIFixture) numberOptions(number string) testNumberOptions {
+	if options, ok := f.options[number]; ok {
+		return options
+	}
+	return testNumberOptions{RecordingEnabled: true}
 }
 
 func (f *numberAPIFixture) respond(method, target string, responses ...numberAPIResponse) {
@@ -122,6 +154,47 @@ func (f *numberAPIFixture) requireRequests(t *testing.T, method, target string, 
 	}
 }
 
+func (f *numberAPIFixture) setRouting(number, mode, key, target string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.routing[number] = map[string]string{"routingType": mode, key: target}
+}
+
+func (f *numberAPIFixture) requireRouting(t *testing.T, number, mode, key, target string) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if route := f.routing[number]; route["routingType"] != mode || route[key] != target {
+		t.Fatalf("API number %s routing = %v, want %s %s=%q", number, route, mode, key, target)
+	}
+}
+
+func (f *numberAPIFixture) serveSafetyRouting(w http.ResponseWriter, req *http.Request, target string) {
+	number := strings.TrimSuffix(target, "/forwarding")
+	if _, exists := f.numbers[number]; !exists || !slices.Contains(f.automaticPools[safetyRequest], number) {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if req.Method == http.MethodPut && target == number+"/forwarding" {
+		var fields map[string]string
+		if err := json.NewDecoder(req.Body).Decode(&fields); err != nil || len(fields) != 2 ||
+			fields["forwardMode"] != "platform" || fields["forwardTo"] == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f.routing[number] = map[string]string{"routingType": "forward", "forwardTo": fields["forwardTo"]}
+		f.requests[numberAPIRequest{http.MethodPut, target}]++
+	} else if req.Method != http.MethodGet || target != number {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	mode, targets := "carrier_direct", []string{}
+	if to := f.routing[number]["forwardTo"]; to != "" {
+		mode, targets = "platform", []string{to}
+	}
+	json.NewEncoder(w).Encode(map[string]any{"number": number, "forwardMode": mode, "forwardTargets": targets})
+}
+
 func (f *numberAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -131,6 +204,10 @@ func (f *numberAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if target, ok := strings.CutPrefix(req.URL.Path, "/v1/accounts/"+testAccountID+"/safety-numbers/"); ok {
+		f.serveSafetyRouting(w, req, target)
+		return
+	}
 	target := strings.TrimPrefix(req.URL.Path, numbersPath+"/")
 	automaticType := ""
 	if req.Method == http.MethodPost {
@@ -240,19 +317,51 @@ func (f *numberAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		switch req.Method {
 		case http.MethodGet:
 		case http.MethodPut:
-			var body struct {
-				FriendlyName *string `json:"friendlyName"`
+			payload, err := io.ReadAll(req.Body)
+			var options struct {
+				RecordingEnabled         *bool `json:"recordingEnabled"`
+				RejectCallerIDRestricted *bool `json:"rejectCallerIdRestricted"`
 			}
-			decoder := json.NewDecoder(req.Body)
-			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&body); err != nil || body.FriendlyName == nil {
+			if err != nil || json.Unmarshal(payload, &options) != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			alias = *body.FriendlyName
-			f.numbers[target] = alias
+			if options.RecordingEnabled != nil || options.RejectCallerIDRestricted != nil {
+				current := f.numberOptions(target)
+				if options.RecordingEnabled != nil {
+					current.RecordingEnabled = *options.RecordingEnabled
+				}
+				if options.RejectCallerIDRestricted != nil {
+					current.RejectCallerIDRestricted = *options.RejectCallerIDRestricted
+				}
+				f.options[target] = current
+				break
+			}
+			var body map[string]*string
+			if json.Unmarshal(payload, &body) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if name := body["friendlyName"]; len(body) == 1 && name != nil {
+				alias = *name
+				f.numbers[target] = alias
+			} else {
+				fields := map[string]string{
+					"agent": "agentId", "callflow": "callFlowId", "forward": "forwardTo",
+					"sip": "sipEndpointId", "softphone": "sipCredentialId", "webhook": "webhookUrl",
+				}
+				mode := body["routingType"]
+				if len(body) != 2 || mode == nil || body[fields[*mode]] == nil || slices.Contains(f.automaticPools[safetyRequest], target) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				field := fields[*mode]
+				f.routing[target] = map[string]string{"routingType": *mode, field: *body[field]}
+			}
 		case http.MethodDelete:
 			delete(f.numbers, target)
+			delete(f.routing, target)
+			delete(f.options, target)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		default:
@@ -271,5 +380,13 @@ func (f *numberAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 			break
 		}
 	}
-	json.NewEncoder(w).Encode(map[string]any{"number": target, "friendlyName": name, "numberType": numberType})
+	options := f.numberOptions(target)
+	response := map[string]any{
+		"number": target, "friendlyName": name, "numberType": numberType,
+		"recordingEnabled": options.RecordingEnabled, "rejectCallerIdRestricted": options.RejectCallerIDRestricted,
+	}
+	for k, v := range f.routing[target] {
+		response[k] = v
+	}
+	json.NewEncoder(w).Encode(response)
 }

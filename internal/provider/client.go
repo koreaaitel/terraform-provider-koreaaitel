@@ -23,9 +23,18 @@ type client struct {
 }
 
 type phoneNumber struct {
-	Number       string `json:"number"`
-	FriendlyName string `json:"friendlyName,omitempty"`
-	NumberType   string `json:"numberType,omitempty"`
+	phoneNumberOptions
+	Number          string   `json:"number"`
+	FriendlyName    string   `json:"friendlyName,omitempty"`
+	NumberType      string   `json:"numberType,omitempty"`
+	RoutingType     string   `json:"routingType,omitempty"`
+	AgentID         string   `json:"agentId,omitempty"`
+	CallFlowID      string   `json:"callFlowId,omitempty"`
+	ForwardTo       string   `json:"forwardTo,omitempty"`
+	ForwardTargets  []string `json:"forwardTargets,omitempty"`
+	SIPEndpointID   string   `json:"sipEndpointId,omitempty"`
+	SIPCredentialID string   `json:"sipCredentialId,omitempty"`
+	WebhookURL      string   `json:"webhookUrl,omitempty"`
 }
 
 type apiError struct {
@@ -42,6 +51,8 @@ func (e *apiError) Error() string {
 			"활성화 후 terraform apply를 다시 실행하세요."
 	case "api_key_scope_denied":
 		return "이 API 키에는 요청한 작업의 권한이 없습니다. 콘솔에서 API 키 권한을 확인하세요."
+	case "api_key_recording_settings_restricted":
+		return "발신번호 범위를 지정한 API 키로는 번호의 녹음 설정을 변경할 수 없습니다. 발신번호 범위를 지정하지 않은 API 키를 사용하세요."
 	case "access_denied":
 		return "이 계정의 전화번호 기능에 접근할 수 없습니다. 콘솔에서 계정 ID와 API 키가 같은 계정의 값인지, 키에 요청한 작업의 권한이 있는지 확인하세요."
 	case "identity_verification_required":

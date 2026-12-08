@@ -60,9 +60,9 @@ func TestPhoneNumberAllocationRecovery(t *testing.T) {
 		api.requireRequests(t, http.MethodDelete, numberA, 1)
 	})
 
-	t.Run("retry_reuses_candidate_with_alias", func(t *testing.T) {
+	t.Run("retry_reuses_candidate_with_settings", func(t *testing.T) {
 		api, tf := newNumberScenario(t, numberA, numberB)
-		tf.writeConfig(singleNumberConfig(`friendly_name = "재시도 번호"`))
+		tf.writeConfig(singleNumberConfig("friendly_name = \"재시도 번호\"\nreject_caller_id_restricted = true"))
 		unavailable := numberAPIResponse{status: http.StatusBadGateway}
 		api.respond(http.MethodPost, numberA, unavailable, unavailable)
 
@@ -72,9 +72,12 @@ func TestPhoneNumberAllocationRecovery(t *testing.T) {
 		tf.requirePhoneNumber(phoneNumberAddress, numberA, "재시도 번호")
 		tf.requirePlan(nil)
 		api.requireNumber(t, numberA, "재시도 번호")
+		opts := testNumberOptions{RecordingEnabled: true, RejectCallerIDRestricted: true}
+		api.requireOptions(t, numberA, opts)
+		tf.requireNumberOptions(opts)
 		api.requireRequests(t, http.MethodPost, numberA, 3)
 		api.requireRequests(t, http.MethodPost, numberB, 0)
-		api.requireRequests(t, http.MethodPut, numberA, 1)
+		api.requireRequests(t, http.MethodPut, numberA, 2)
 	})
 
 	t.Run("mismatched_response_requires_review", func(t *testing.T) {
@@ -113,6 +116,29 @@ func TestPhoneNumberRelease(t *testing.T) {
 		tf.requirePlan(map[string]string{phoneNumberAddress: "create"})
 		api.requireReleased(t, numberA)
 		api.requireRequests(t, http.MethodDelete, numberA, 2)
+	})
+
+	t.Run("removed_keeps_number", func(t *testing.T) {
+		api, tf := newNumberScenario(t, numberA)
+		tf.writeConfig(singleNumberConfig(`friendly_name = "고객센터"`))
+		tf.applyPlan(map[string]string{phoneNumberAddress: "create"})
+		tf.writeConfig(testProviderConfig + `
+removed {
+  from = koreaaitel_phone_number.main
+
+  lifecycle {
+    destroy = false
+  }
+}
+`)
+		tf.applyPlan(map[string]string{phoneNumberAddress: "forget"})
+		api.requireNumber(t, numberA, "고객센터")
+		api.requireRequests(t, http.MethodDelete, numberA, 0)
+		out := tf.mustRun("state", "list")
+		if strings.TrimSpace(out) != "" {
+			t.Fatalf("expected the retained number to be removed from Terraform state: %s", out)
+		}
+		tf.requirePlan(nil)
 	})
 
 	t.Run("already_released_removes_state", func(t *testing.T) {
