@@ -18,10 +18,17 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
-        with:
-          terraform_version: '1.15.4'
-          terraform_wrapper: false
+      - name: Terraform CLI 설치
+        env:
+          TERRAFORM_VERSION: '1.15.4'
+          TERRAFORM_SHA256: a71695fa6db9344db02ff1adb69cce891c1b2b4dc31c08df0dd4a12101a33b26
+        run: |
+          cd "$RUNNER_TEMP"
+          archive="terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+          curl --fail --silent --show-error --location --remote-name "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/${archive}"
+          printf '%s  %s\n' "$TERRAFORM_SHA256" "$archive" | sha256sum --check
+          unzip -q "$archive" terraform -d "$RUNNER_TEMP/terraform-bin"
+          echo "$RUNNER_TEMP/terraform-bin" >> "$GITHUB_PATH"
       - name: 예제 형식 및 발급 재시도 검증
         run: |
           terraform fmt -check -recursive
@@ -43,10 +50,18 @@ jobs:
           go-version-file: go.mod
       - name: 릴리스 서명 키 가져오기
         id: gpg
-        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0
-        with:
-          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
-          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d "$RUNNER_TEMP/terraform-signing.XXXXXX")
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          fingerprint=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" && !found { print $10; found = 1 }')
+          test -n "$fingerprint"
+          (umask 077; printf '%s\n' "$GPG_PASSPHRASE" > "$GNUPGHOME/passphrase")
+          printf 'GNUPGHOME=%s\nGPG_PASSPHRASE_FILE=%s\n' "$GNUPGHOME" "$GNUPGHOME/passphrase" >> "$GITHUB_ENV"
+          printf 'fingerprint=%s\n' "$fingerprint" >> "$GITHUB_OUTPUT"
       - name: 바이너리 패키징 및 GitHub 릴리스 게시
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
