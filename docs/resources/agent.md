@@ -23,13 +23,55 @@ resource "koreaaitel_phone_number" "support" {
 }
 ```
 
+### 모델 내장 음성
+
+```hcl
+resource "koreaaitel_agent" "realtime" {
+  name = "GPT Realtime 상담"
+
+  configuration = {
+    output_mode = "realtime_voice"
+    llm = {
+      model = "gpt-realtime-2.1-mini"
+      voice = "marin"
+    }
+  }
+}
+
+resource "koreaaitel_agent" "live" {
+  name = "GPT-Live 상담"
+
+  configuration = {
+    output_mode = "live"
+    llm = {
+      model = "gpt-live-1.1"
+      voice = "noeul"
+    }
+  }
+}
+```
+
 ## 인자
 
 - `name` (필수) 에이전트 이름입니다. 최대 80자입니다.
 - `instructions` (선택) 에이전트 지침입니다. 최대 16,000자입니다.
 - `greeting` (선택) 통화 연결 직후 에이전트가 먼저 인사할지 지정합니다.
+- `configuration` (선택) 모델 내장 음성의 실행 설정입니다.
+  - `output_mode` (필수) GPT Realtime은 `realtime_voice`, GPT-Live는 `live`를 지정합니다.
+  - `llm.model` (필수) 실행 모드가 지원하는 모델 ID입니다.
+  - `llm.voice` (필수) 선택한 모델의 내장 음성 ID입니다.
+  - `llm.provider` (선택) 생략하면 `realtime_voice`는 `openai-realtime`, `live`는 `openai-live`를 사용합니다.
 
-선택 인자는 생성 시 생략하면 서비스 기본값을 사용하고, 기존 에이전트에서는 현재 값을 유지합니다.
+생성 시 `configuration`을 생략하면 GPT Realtime Mini와 Cartesia 기본 음성을 사용합니다. 기존 에이전트에서는 현재 실행 설정을 유지합니다.
+
+모델과 음성 조합은 `terraform plan`에서 검증합니다. 실행 모드를 변경하면 기존 언어와 지식 검색 설정을 유지하고, 해당 모드의 실행 옵션을 적용합니다.
+
+### 내장 음성 ID
+
+| 모델 | 음성 ID |
+| --- | --- |
+| `gpt-realtime-2.1`, `gpt-realtime-2.1-mini` | `marin`, `cedar`, `alloy`, `ash`, `ballad`, `coral`, `echo`, `sage`, `shimmer`, `verse` |
+| `gpt-live-1.1` | `quartz`, `ripple`, `vesper`, `willow`, `stone`, `gleam`, `meridian`, `bossa`, `tempo`, `beacon`, `delta`, `cinder`, `noeul`, `marin`, `cedar`, `alloy`, `ash`, `ballad`, `coral`, `echo`, `sage`, `shimmer`, `verse`, `brise`, `calandria`, `compas`, `destello`, `flitz`, `halo`, `harema`, `hornero`, `juni`, `luciernaga`, `nira`, `nuri`, `pearl`, `shida`, `sillage` |
 
 ## 출력 속성
 

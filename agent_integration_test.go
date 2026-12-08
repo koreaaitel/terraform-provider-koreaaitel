@@ -89,6 +89,99 @@ func TestAgentUnconfirmedCreationPreventsDuplicates(t *testing.T) {
 	}
 }
 
+func agentVoiceConfig(name, mode, provider, model, voice string) string {
+	providerLine := ""
+	if provider != "" {
+		providerLine = fmt.Sprintf("      provider = %q\n", provider)
+	}
+	return agentConfig(fmt.Sprintf(`
+  name = %q
+  configuration = {
+    output_mode = %q
+    llm = {
+%s      model = %q
+      voice = %q
+    }
+  }
+`, name, mode, providerLine, model, voice))
+}
+
+func TestAgentVoiceConfiguration(t *testing.T) {
+	api, tf := newAgentScenario(t, false)
+	tf.writeConfig(agentVoiceConfig("고객지원", "realtime_voice", "", "gpt-realtime-2.1-mini", "marin"))
+	tf.applyPlan(map[string]string{agentAddress: "create"})
+	api.requireConfiguration(t, `{"outputMode":"realtime_voice","llm":{"provider":"openai-realtime","model":"gpt-realtime-2.1-mini","voice":"marin"}}`, 1)
+	tf.requirePlan(nil)
+
+	api.mu.Lock()
+	api.configuration = json.RawMessage(`{"outputMode":"realtime_voice","language":"en","knowledge":{"enabled":true,"topK":7},"stt":null,"llm":{"provider":"openai-realtime","model":"gpt-realtime-2.1-mini","voice":"marin","turn_eagerness":"low"}}`)
+	api.mu.Unlock()
+	tf.writeConfig(agentVoiceConfig("고객지원", "live", "", "gpt-live-1.1", "noeul"))
+	tf.applyPlan(map[string]string{agentAddress: "update"})
+	api.requireConfiguration(t, `{"outputMode":"live","language":"en","knowledge":{"enabled":true,"topK":7},"llm":{"provider":"openai-live","model":"gpt-live-1.1","voice":"noeul"}}`, 2)
+	// The API adds defaults and returns unused slots as null on reads.
+	api.mu.Lock()
+	api.configuration = json.RawMessage(`{"outputMode":"live","language":"en","knowledge":{"enabled":true,"topK":7},"stt":null,"tts":null,"llm":{"provider":"openai-live","model":"gpt-live-1.1","voice":"noeul","backend_reasoning_effort":"medium"}}`)
+	api.mu.Unlock()
+
+	tf.writeConfig(agentVoiceConfig("상담", "live", "openai-live", "gpt-live-1.1", "noeul"))
+	tf.applyPlan(map[string]string{agentAddress: "update"})
+	api.requireConfiguration(t, `{"outputMode":"live","language":"en","knowledge":{"enabled":true,"topK":7},"stt":null,"tts":null,"llm":{"provider":"openai-live","model":"gpt-live-1.1","voice":"noeul","backend_reasoning_effort":"medium"}}`, 2)
+
+	tf.writeConfig(agentVoiceConfig("상담", "live", "", "gpt-live-1.1", "marin"))
+	tf.applyPlan(map[string]string{agentAddress: "update"})
+	want := `{"outputMode":"live","language":"en","knowledge":{"enabled":true,"topK":7},"llm":{"provider":"openai-live","model":"gpt-live-1.1","voice":"marin","backend_reasoning_effort":"medium"}}`
+	api.requireConfiguration(t, want, 3)
+	tf.requirePlan(nil)
+
+	tf.writeConfig(agentConfig(`name = "상담"`))
+	tf.applyPlan(map[string]string{agentAddress: "update"})
+	api.requireConfiguration(t, want, 3)
+	tf.requirePlan(nil)
+
+	// Starting to manage matching settings does not send a replacement to the API.
+	tf.writeConfig(agentVoiceConfig("상담", "live", "", "gpt-live-1.1", "marin"))
+	tf.applyPlan(map[string]string{agentAddress: "update"})
+	api.requireConfiguration(t, want, 3)
+	tf.requirePlan(nil)
+
+	// An agent using the retired model can be moved to the supported model in place.
+	api.mu.Lock()
+	api.configuration = json.RawMessage(strings.Replace(want, `"gpt-live-1.1"`, `"gpt-live-1"`, 1))
+	api.mu.Unlock()
+	tf.applyPlan(map[string]string{agentAddress: "update"})
+	api.requireConfiguration(t, want, 4)
+	tf.requirePlan(nil)
+}
+
+func TestAgentVoiceConfigurationPlanValidation(t *testing.T) {
+	api, tf := newAgentScenario(t, false)
+	for _, tc := range []struct {
+		name, mode, provider, model, voice, diagnostic string
+	}{
+		{"provider_mismatch", "live", "openai-realtime", "gpt-live-1.1", "noeul", "실행 모드와 모델 제공자가 일치하지 않습니다."},
+		{"model_mismatch", "live", "", "gpt-realtime-2.1-mini", "noeul", "실행 모드에서 지원하지 않는 모델입니다."},
+		{"realtime_voice_mismatch", "realtime_voice", "", "gpt-realtime-2.1-mini", "noeul", "모델에서 지원하지 않는 음성입니다."},
+		{"live_voice_mismatch", "live", "", "gpt-live-1.1", "no-such-voice", "모델에서 지원하지 않는 음성입니다."},
+		{"deprecated_live_model", "live", "", "gpt-live-1", "noeul", `"live"에서 지원하는 모델은 gpt-live-1.1입니다.`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tf.writeConfig(agentVoiceConfig("상담", tc.mode, tc.provider, tc.model, tc.voice))
+			out, err := tf.run("plan", "-input=false", "-no-color")
+			tf.requireFailure(out, err, tc.diagnostic)
+		})
+	}
+
+	variableConfig := strings.Replace(agentVoiceConfig("상담", "live", "", "gpt-live-1.1", "no-such-voice"), `"no-such-voice"`, "var.voice", 1)
+	tf.writeConfig(variableConfig + "\nvariable \"voice\" { type = string }\n")
+	out, err := tf.run("plan", "-input=false", "-no-color", "-var=voice=no-such-voice")
+	tf.requireFailure(out, err, "모델에서 지원하지 않는 음성입니다.")
+
+	tf.writeConfig(agentVoiceConfig("상담", "live", "", "gpt-live-1.1", "brise"))
+	tf.requirePlan(map[string]string{agentAddress: "create"})
+	api.requireAgent(t, testAgentRecord{})
+}
+
 type testAgentRecord struct {
 	AgentID      string `json:"agentId"`
 	Name         string `json:"name"`
@@ -97,11 +190,13 @@ type testAgentRecord struct {
 }
 
 type agentAPIFixture struct {
-	mu                 sync.Mutex
-	numbers            *numberAPIFixture
-	record             testAgentRecord
-	creates            int
-	loseCreateResponse bool
+	mu                  sync.Mutex
+	numbers             *numberAPIFixture
+	record              testAgentRecord
+	creates             int
+	loseCreateResponse  bool
+	configuration       json.RawMessage
+	configurationWrites int
 }
 
 func newAgentScenario(t *testing.T, loseCreateResponse bool) (*agentAPIFixture, *terraformWorkspace) {
@@ -118,6 +213,27 @@ func (f *agentAPIFixture) requireAgent(t *testing.T, want testAgentRecord) {
 	defer f.mu.Unlock()
 	if f.record != want {
 		t.Fatalf("API agent = %+v, want %+v", f.record, want)
+	}
+}
+
+func (f *agentAPIFixture) requireConfiguration(t *testing.T, want string, writes int) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	canonical := func(data []byte) string {
+		t.Helper()
+		var value any
+		if err := json.Unmarshal(data, &value); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	if got := canonical(f.configuration); got != canonical([]byte(want)) || f.configurationWrites != writes {
+		t.Fatalf("API configuration = %s (%d writes), want %s (%d writes)", got, f.configurationWrites, want, writes)
 	}
 }
 
@@ -142,9 +258,10 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	switch req.Method {
 	case http.MethodPost, http.MethodPatch:
 		var changes struct {
-			Name         *string `json:"name"`
-			Instructions *string `json:"instructions"`
-			Greeting     *bool   `json:"greeting"`
+			Name          *string         `json:"name"`
+			Instructions  *string         `json:"instructions"`
+			Greeting      *bool           `json:"greeting"`
+			Configuration json.RawMessage `json:"configuration"`
 		}
 		decoder := json.NewDecoder(req.Body)
 		decoder.DisallowUnknownFields()
@@ -165,6 +282,10 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		if changes.Greeting != nil {
 			f.record.Greeting = *changes.Greeting
 		}
+		if changes.Configuration != nil {
+			f.configuration = changes.Configuration
+			f.configurationWrites++
+		}
 		if creating && f.loseCreateResponse {
 			w.WriteHeader(http.StatusBadGateway)
 			return
@@ -184,11 +305,15 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		f.record = testAgentRecord{}
+		f.configuration = nil
 		w.WriteHeader(http.StatusNoContent)
 		return
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	json.NewEncoder(w).Encode(f.record)
+	json.NewEncoder(w).Encode(struct {
+		testAgentRecord
+		Configuration json.RawMessage `json:"configuration,omitempty"`
+	}{f.record, f.configuration})
 }
