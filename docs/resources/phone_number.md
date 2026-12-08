@@ -1,6 +1,6 @@
 ---
 page_title: koreaaitel_phone_number 리소스
-description: 070 번호 한 개를 발급하고 조회합니다.
+description: 070 번호 한 개를 발급하고 조회하며 반납합니다.
 ---
 
 # koreaaitel_phone_number
@@ -27,10 +27,25 @@ output "phone_numbers" {
 이름별로 번호 한 개씩 총 세 개를 발급합니다.\
 계정의 번호 발급 한도가 적용됩니다.
 
+## 별칭 설정
+
+```hcl
+resource "koreaaitel_phone_number" "main" {
+  friendly_name = "고객센터"
+}
+```
+
+`friendly_name`은 콘솔에서 번호의 용도를 구분할 때 사용하는 별칭입니다.\
+값을 바꾸고 `terraform apply`를 실행하면 기존 번호의 별칭만 수정합니다.\
+속성을 생략하면 콘솔에 저장된 별칭을 유지합니다.\
+별칭을 지우려면 `friendly_name = ""`로 설정하세요.\
+별칭은 앞뒤 공백을 제외해 최대 50자이며 줄바꿈과 제어문자를 사용할 수 없습니다.
+
 ## 출력 속성
 
 - `number`는 배정된 070 번호입니다.
 - `account_id`는 번호를 보유한 한국AI통신 계정 ID입니다.
+- `friendly_name`은 번호의 별칭입니다. 별칭이 없으면 빈 문자열입니다.
 
 ## 발급 확인 대기
 
@@ -59,7 +74,11 @@ terraform import koreaaitel_phone_number.main ACxxxxxxxx/07000000000
 
 ## 관리 해제와 반납
 
-프로바이더는 `terraform destroy`로 번호를 반납하는 기능을 지원하지 않습니다.
+`terraform destroy`를 실행하거나 리소스 선언을 제거하고 `terraform apply`를 실행하면 번호가 [반납](https://koreaaitel.com/docs/api/numbers/deleteNumber)됩니다.\
+반납한 번호는 다른 계정에 배정될 수 있으므로 Terraform 계획에서 대상 번호를 확인하세요.
+
+발급 확인 대기 중인 리소스는 콘솔에서 발급 결과를 먼저 확인하세요.\
+번호가 배정됐다면 해당 번호를 Terraform에 가져온 뒤 반납할 수 있습니다.
 
 번호를 보유한 채 Terraform 관리에서 제거하려면 리소스 선언과 해당 리소스를 참조하는 출력을 제거한 뒤 다음 블록을 추가합니다.
 
@@ -73,4 +92,4 @@ removed {
 }
 ```
 
-번호를 실제로 반납하려면 한국AI통신 콘솔에서 처리하세요.
+중요한 번호의 리소스 선언에 `lifecycle { prevent_destroy = true }`를 설정하면 Terraform이 해당 선언을 유지하는 동안 삭제를 막습니다.

@@ -11,7 +11,7 @@
 
 | 할 수 있는 일 | Terraform 리소스 | 예제 |
 | --- | --- | --- |
-| 070 번호 발급·조회 및 기존 번호 가져오기 | [`koreaaitel_phone_number`](docs/resources/phone_number.md) | [번호 한 개](examples/phone-number/main.tf) · [번호 여러 개](examples/multiple-phone-numbers/main.tf) |
+| 070 번호 발급·조회·반납, 별칭 관리, 기존 번호 가져오기 | [`koreaaitel_phone_number`](docs/resources/phone_number.md) | [번호 한 개](examples/phone-number/main.tf) · [번호 여러 개](examples/multiple-phone-numbers/main.tf) |
 
 ## 개발 및 릴리스
 

@@ -1,229 +1,240 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
 
-func TestPhoneNumbersUseThePublicAPI(t *testing.T) {
-	terraform, err := exec.LookPath("terraform")
-	if err != nil {
-		t.Skip("Terraform CLI is required for the provider integration test")
-	}
+const phoneNumberAddress = "koreaaitel_phone_number.main"
 
-	var mu sync.Mutex
-	pool := []string{"07099990001", "07099990002", "07099990003", "07099990004", "07099990005", "07099990006"}
-	issued := map[string]bool{}
-	requests := map[string]int{}
-	staleCandidates := false
-	subscriptionActive := false
-	forbiddenMessage := ""
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		if r.Header.Get("Authorization") != "Bearer test-key" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if forbiddenMessage != "" {
-			w.WriteHeader(http.StatusForbidden)
-			json.NewEncoder(w).Encode(map[string]string{"error": forbiddenMessage})
-			return
-		}
-		const numbersPath = "/v1/accounts/ACtest/numbers"
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == numbersPath+"/available":
-			var available []map[string]string
-			for i, number := range pool {
-				if !issued[number] || (staleCandidates && i >= 2) {
-					available = append(available, map[string]string{"number": number})
-				}
-			}
-			json.NewEncoder(w).Encode(map[string]any{"data": available})
-		case r.Method == http.MethodPost && r.URL.Path == numbersPath:
-			var body struct {
-				Number string `json:"number"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Number == "" || r.Header.Get("Idempotency-Key") != "" {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			if !subscriptionActive {
-				w.WriteHeader(http.StatusForbidden)
-				fmt.Fprint(w, `{"error":"활성 구독이 없습니다"}`)
-				return
-			}
-			requests[body.Number]++
-			if issued[body.Number] {
-				w.WriteHeader(http.StatusConflict)
-				fmt.Fprint(w, `{"code":"NUMBER_UNAVAILABLE"}`)
-				return
-			}
-			if body.Number == pool[1] && requests[body.Number] <= 2 {
-				w.WriteHeader(http.StatusBadGateway)
-				return
-			}
-			if body.Number == pool[5] {
-				issued["07099990007"] = true
-				w.WriteHeader(http.StatusCreated)
-				fmt.Fprint(w, `{"number":"07099990007"}`)
-				return
-			}
-			issued[body.Number] = true
-			if body.Number == pool[0] {
-				w.WriteHeader(http.StatusBadGateway)
-				return
-			}
-			w.WriteHeader(http.StatusCreated)
-			fmt.Fprintf(w, `{"number":%q}`, body.Number)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, numbersPath+"/"):
-			number := strings.TrimPrefix(r.URL.Path, numbersPath+"/")
-			if issued[number] {
-				fmt.Fprintf(w, `{"number":%q}`, number)
-				return
-			}
-			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"code":"number_not_found"}`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer api.Close()
-
-	dir := t.TempDir()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-
-	binary := filepath.Join(dir, "terraform-provider-koreaaitel")
-	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binary, "-ldflags", "-X main.apiBaseURL="+api.URL, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build provider: %v\n%s", err, out)
-	}
-
-	writeFile := func(dir, name string, contents []byte) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), contents, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeFile(dir, "dev.tfrc", []byte(fmt.Sprintf(`provider_installation {
-  dev_overrides {
-    "koreaaitel/koreaaitel" = %q
-  }
-  direct {}
-}
-`, filepath.ToSlash(dir))))
-
-	config, err := os.ReadFile(filepath.Join("examples", "phone-number", "main.tf"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(dir, "main.tf", config)
-	run := func(workdir string, args ...string) (string, error) {
-		t.Helper()
-		cmd := exec.CommandContext(ctx, terraform, args...)
-		cmd.Dir = workdir
-		cmd.Env = append(os.Environ(),
-			"TF_CLI_CONFIG_FILE="+filepath.Join(dir, "dev.tfrc"),
-			"TF_DATA_DIR="+filepath.Join(workdir, "terraform-data"),
-			"CHECKPOINT_DISABLE=1",
-			"KOREAAITEL_ACCOUNT_ID=ACtest",
-			"KOREAAITEL_API_KEY=test-key",
-		)
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
-	apply := func(workdir string) (string, error) {
-		t.Helper()
-		return run(workdir, "apply", "-input=false", "-auto-approve", "-no-color")
-	}
-	for _, scenario := range []struct{ response, want string }{
-		{"본인확인을 마친 계정만 이용할 수 있습니다. 콘솔에서 휴대전화 본인확인을 완료해 주세요.", "계정의 본인확인이 필요합니다"},
-		{"접근 권한 없음", "계정 ID와 API 키가 같은 계정의 값인지"},
-		{"알 수 없는 내부 응답 test-key", "콘솔에서 계정 상태와 API 키 권한을 확인하세요"},
+func TestPhoneNumberDiagnostics(t *testing.T) {
+	for _, scenario := range []struct {
+		name, method, target, response, guidance string
+	}{
+		{"identity", http.MethodGet, "available", "본인확인을 마친 계정만 이용할 수 있습니다. 콘솔에서 휴대전화 본인확인을 완료해 주세요.", "계정의 본인확인이 필요합니다"},
+		{"credentials", http.MethodGet, "available", "접근 권한 없음", "계정 ID와 API 키가 같은 계정의 값인지"},
+		{"unknown", http.MethodGet, "available", "알 수 없는 내부 응답 " + testAPIKey, "콘솔에서 계정 상태와 API 키 권한을 확인하세요"},
+		{"subscription", http.MethodPost, numberA, "활성 구독이 없습니다", "활성 구독이 없습니다"},
 	} {
-		mu.Lock()
-		forbiddenMessage = scenario.response
-		mu.Unlock()
-		out, err := apply(dir)
-		message := strings.Join(strings.Fields(out), " ")
-		if err == nil || !strings.Contains(message, scenario.want) || strings.Contains(out, "test-key") || strings.Contains(out, "/settings/billing") {
-			t.Fatalf("expected guidance for the denied candidate lookup: %v\n%s", err, out)
+		t.Run(scenario.name, func(t *testing.T) {
+			api, tf := newNumberScenario(t, numberA)
+			tf.useExample("phone-number")
+			api.respond(scenario.method, scenario.target, numberAPIResponse{
+				status: http.StatusForbidden,
+				body:   fmt.Sprintf(`{"error":%q}`, scenario.response),
+			})
+			out, err := tf.apply()
+			tf.requireFailure(out, err, scenario.guidance)
+			hasBillingLink := strings.Contains(out, "https://platform.koreaaitel.com/settings/billing")
+			if strings.Contains(out, testAPIKey) || hasBillingLink != (scenario.name == "subscription") {
+				t.Fatalf("unexpected diagnostic output:\n%s", out)
+			}
+			api.requireReleased(t, numberA)
+		})
+	}
+}
+
+func TestPhoneNumberAllocationRecovery(t *testing.T) {
+	t.Run("lost_success_requires_import", func(t *testing.T) {
+		api, tf := newNumberScenario(t, numberA, numberB)
+		tf.useExample("phone-number")
+		api.respond(http.MethodPost, numberA, numberAPIResponse{status: http.StatusBadGateway, issuedNumber: numberA})
+
+		out, err := tf.apply()
+		tf.requireWarning(out, err, "070 번호 발급 확인 대기")
+		out, err = tf.destroy()
+		tf.requireFailure(out, err, "발급 확인 대기 중에는 번호를 반납할 수 없습니다")
+		out, err = tf.apply()
+		tf.requireFailure(out, err, "번호가 이미 이 계정에 있습니다")
+
+		tf.mustRun("state", "rm", phoneNumberAddress)
+		tf.mustRun("import", "-input=false", "-no-color", phoneNumberAddress, testAccountID+"/"+numberA)
+		tf.requirePhoneNumber(phoneNumberAddress, numberA, "")
+		tf.mustRun("destroy", "-input=false", "-auto-approve", "-no-color")
+		api.requireReleased(t, numberA)
+		api.requireRequests(t, http.MethodPost, numberA, 1)
+		api.requireRequests(t, http.MethodPost, numberB, 0)
+		api.requireRequests(t, http.MethodDelete, numberA, 1)
+	})
+
+	t.Run("retry_reuses_candidate_with_alias", func(t *testing.T) {
+		api, tf := newNumberScenario(t, numberA, numberB)
+		tf.writeConfig(singleNumberConfig(`friendly_name = "재시도 번호"`))
+		unavailable := numberAPIResponse{status: http.StatusBadGateway}
+		api.respond(http.MethodPost, numberA, unavailable, unavailable)
+
+		out, err := tf.apply()
+		tf.requireWarning(out, err, "070 번호 발급 확인 대기")
+		tf.mustRun("apply", "-input=false", "-auto-approve", "-no-color")
+		tf.requirePhoneNumber(phoneNumberAddress, numberA, "재시도 번호")
+		tf.requirePlan(nil)
+		api.requireNumber(t, numberA, "재시도 번호")
+		api.requireRequests(t, http.MethodPost, numberA, 3)
+		api.requireRequests(t, http.MethodPost, numberB, 0)
+		api.requireRequests(t, http.MethodPut, numberA, 1)
+	})
+
+	t.Run("mismatched_response_requires_review", func(t *testing.T) {
+		api, tf := newNumberScenario(t, numberA, numberB)
+		tf.useExample("phone-number")
+		api.respond(http.MethodPost, numberA, numberAPIResponse{
+			status: http.StatusCreated, body: fmt.Sprintf(`{"number":%q}`, numberB), issuedNumber: numberB,
+		})
+
+		out, err := tf.apply()
+		tf.requireWarning(out, err, "번호와 다른 결과를 보냈습니다")
+		out, err = tf.apply()
+		tf.requireFailure(out, err, "발급 응답이 요청과 일치하지 않았습니다")
+		api.requireNumber(t, numberB, "")
+		api.requireReleased(t, numberA)
+		api.requireRequests(t, http.MethodPost, numberA, 1)
+		api.requireRequests(t, http.MethodPost, numberB, 0)
+	})
+}
+
+func TestPhoneNumberRelease(t *testing.T) {
+	t.Run("rejected_release_keeps_state_for_retry", func(t *testing.T) {
+		api, tf := newNumberScenario(t, numberA)
+		tf.useExample("phone-number")
+		tf.applyPlan(map[string]string{phoneNumberAddress: "create"})
+		api.respond(http.MethodDelete, numberA, numberAPIResponse{
+			status: http.StatusConflict, body: `{"error":"이 번호는 반납할 수 없습니다"}`,
+		})
+
+		out, err := tf.destroy()
+		tf.requireFailure(out, err, "070 번호를 반납하지 못했습니다")
+		tf.requirePhoneNumber(phoneNumberAddress, numberA, "")
+		api.requireNumber(t, numberA, "")
+
+		tf.mustRun("destroy", "-input=false", "-auto-approve", "-no-color")
+		tf.requirePlan(map[string]string{phoneNumberAddress: "create"})
+		api.requireReleased(t, numberA)
+		api.requireRequests(t, http.MethodDelete, numberA, 2)
+	})
+
+	t.Run("already_released_removes_state", func(t *testing.T) {
+		api, tf := newNumberScenario(t, numberA)
+		tf.useExample("phone-number")
+		tf.applyPlan(map[string]string{phoneNumberAddress: "create"})
+		api.removeNumber(numberA)
+
+		out, err := tf.destroy("-refresh=false")
+		if err != nil {
+			t.Fatalf("destroy previously released number: %v\n%s", err, out)
+		}
+		tf.requirePlan(map[string]string{phoneNumberAddress: "create"})
+		api.requireRequests(t, http.MethodDelete, numberA, 1)
+	})
+}
+
+func TestPhoneNumberMultipleResources(t *testing.T) {
+	const numberD = "07099990004"
+	api, tf := newNumberScenario(t, numberA, numberB, numberC, numberD)
+	tf.useExample("multiple-phone-numbers")
+	// Simulate a stale candidate list even after another operation has claimed a number.
+	api.setCandidates(numberA, numberB, numberC)
+	const (
+		billing = `koreaaitel_phone_number.lines["billing"]`
+		ops     = `koreaaitel_phone_number.lines["ops"]`
+		sales   = `koreaaitel_phone_number.lines["sales"]`
+		support = `koreaaitel_phone_number.lines["support"]`
+	)
+	tf.applyPlan(map[string]string{billing: "create", sales: "create", support: "create"})
+	var numbers map[string]string
+	out := tf.mustRun("output", "-json", "phone_numbers")
+	if err := json.Unmarshal([]byte(out), &numbers); err != nil || len(numbers) != 3 ||
+		numbers["sales"] == "" || numbers["support"] == "" || numbers["billing"] == "" ||
+		numbers["sales"] == numbers["support"] || numbers["sales"] == numbers["billing"] || numbers["support"] == numbers["billing"] {
+		t.Fatalf("expected three distinct Terraform output numbers: %v\n%s", err, out)
+	}
+
+	// Apply a creation, alias update, and release together while preserving support.
+	api.setNumber(numbers["support"], "콘솔 지원팀")
+	api.setCandidates(numberD)
+	tf.writeConfig(multipleNumberConfig(`{ ops = "운영팀", sales = "영업팀", support = null }`))
+	tf.applyPlan(map[string]string{ops: "create", sales: "update", billing: "delete"})
+	tf.requirePhoneNumber(ops, numberD, "운영팀")
+	tf.requirePhoneNumber(sales, numbers["sales"], "영업팀")
+	tf.requirePhoneNumber(support, numbers["support"], "콘솔 지원팀")
+	api.requireReleased(t, numbers["billing"])
+	api.requireNumber(t, numberD, "운영팀")
+	api.requireNumber(t, numbers["sales"], "영업팀")
+	api.requireNumber(t, numbers["support"], "콘솔 지원팀")
+	api.requireRequests(t, http.MethodPut, numbers["sales"], 1)
+	api.requireRequests(t, http.MethodPut, numbers["support"], 0)
+	api.requireRequests(t, http.MethodDelete, numbers["billing"], 1)
+	tf.requirePlan(nil)
+
+	tf.writeConfig(multipleNumberConfig(`{}`))
+	tf.applyPlan(map[string]string{ops: "delete", sales: "delete", support: "delete"})
+	numbers["ops"] = numberD
+	tf.requirePlan(nil)
+	for _, number := range numbers {
+		api.requireReleased(t, number)
+		api.requireRequests(t, http.MethodDelete, number, 1)
+	}
+}
+
+const testProviderConfig = `terraform {
+  required_providers {
+    koreaaitel = {
+      source = "koreaaitel/koreaaitel"
+    }
+  }
+}
+`
+
+func singleNumberConfig(attributes string) string {
+	return testProviderConfig + fmt.Sprintf(`
+resource "koreaaitel_phone_number" "main" {
+  %s
+}
+`, attributes)
+}
+
+func multipleNumberConfig(lines string) string {
+	return testProviderConfig + fmt.Sprintf(`
+resource "koreaaitel_phone_number" "lines" {
+  for_each      = %s
+  friendly_name = each.value
+}
+
+output "phone_numbers" {
+  value = { for name, line in koreaaitel_phone_number.lines : name => line.number }
+}
+`, lines)
+}
+
+func (w *terraformWorkspace) requirePhoneNumber(address, number, name string) {
+	w.t.Helper()
+	out := w.mustRun("show", "-json")
+	var state struct {
+		Values struct {
+			Root struct {
+				Resources []struct {
+					Address string
+					Values  struct {
+						Number       string `json:"number"`
+						FriendlyName string `json:"friendly_name"`
+					}
+				}
+			} `json:"root_module"`
 		}
 	}
-	mu.Lock()
-	forbiddenMessage = ""
-	mu.Unlock()
-	out, err := apply(dir)
-	if err == nil || !strings.Contains(out, "활성 구독이 없습니다") || !strings.Contains(out, "https://platform.koreaaitel.com/settings/billing") {
-		t.Fatalf("expected Terraform to explain why the account cannot issue a number: %v\n%s", err, out)
+	if err := json.Unmarshal([]byte(out), &state); err != nil {
+		w.t.Fatalf("decode Terraform state: %v\n%s", err, out)
 	}
-	t.Logf("구독이 없는 계정의 Terraform 출력\n%s", out)
-	mu.Lock()
-	subscriptionActive = true
-	mu.Unlock()
-
-	if out, err := apply(dir); err != nil || !strings.Contains(out, "070 번호 발급 확인 대기") {
-		t.Fatalf("expected a pending allocation after losing the success response: %v\n%s", err, out)
+	for _, resource := range state.Values.Root.Resources {
+		if resource.Address == address {
+			if resource.Values.Number != number || resource.Values.FriendlyName != name {
+				w.t.Fatalf("state for %s = (%q, %q), want (%q, %q)",
+					address, resource.Values.Number, resource.Values.FriendlyName, number, name)
+			}
+			return
+		}
 	}
-	if out, err := apply(dir); err == nil || !strings.Contains(out, "번호가 이미 이 계정에 있습니다") {
-		t.Fatalf("expected Terraform to stop before acquiring or adopting another number: %v\n%s", err, out)
-	}
-	if out, err := run(dir, "state", "rm", "koreaaitel_phone_number.main"); err != nil {
-		t.Fatalf("remove pending state: %v\n%s", err, out)
-	}
-	if out, err := run(dir, "import", "-input=false", "-no-color", "koreaaitel_phone_number.main", "ACtest/"+pool[0]); err != nil {
-		t.Fatalf("import confirmed number: %v\n%s", err, out)
-	}
-
-	retryDir := t.TempDir()
-	writeFile(retryDir, "main.tf", config)
-	if out, err := apply(retryDir); err != nil || !strings.Contains(out, "070 번호 발급 확인 대기") {
-		t.Fatalf("expected a pending number when the request does not finish: %v\n%s", err, out)
-	}
-	if out, err := apply(retryDir); err != nil || !strings.Contains(out, pool[1]) {
-		t.Fatalf("expected the same requested number after retry: %v\n%s", err, out)
-	}
-
-	multiple, err := os.ReadFile(filepath.Join("examples", "multiple-phone-numbers", "main.tf"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	multipleDir := t.TempDir()
-	writeFile(multipleDir, "main.tf", multiple)
-	mu.Lock()
-	staleCandidates = true
-	mu.Unlock()
-	if out, err := apply(multipleDir); err != nil || !strings.Contains(out, "3 added") {
-		t.Fatalf("expected three separate numbers after handling candidate conflicts: %v\n%s", err, out)
-	}
-
-	mu.Lock()
-	staleCandidates = false
-	mu.Unlock()
-	mismatchDir := t.TempDir()
-	writeFile(mismatchDir, "main.tf", config)
-	if out, err := apply(mismatchDir); err != nil || !strings.Contains(out, "번호와 다른 결과를 보냈습니다") {
-		t.Fatalf("expected a mismatched allocation to require review: %v\n%s", err, out)
-	}
-	if out, err := apply(mismatchDir); err == nil || !strings.Contains(out, "발급 응답이 요청과 일치하지 않았습니다") {
-		t.Fatalf("expected Terraform to stop without issuing another number: %v\n%s", err, out)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(issued) != 6 || requests[pool[0]] != 1 || requests[pool[1]] != 3 || requests[pool[5]] != 1 {
-		t.Fatalf("unexpected allocations or number retries: issued=%v requests=%v", issued, requests)
-	}
+	w.t.Fatalf("state has no %s", address)
 }

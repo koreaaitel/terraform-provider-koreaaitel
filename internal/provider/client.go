@@ -23,7 +23,8 @@ type client struct {
 }
 
 type phoneNumber struct {
-	Number string `json:"number"`
+	Number       string `json:"number"`
+	FriendlyName string `json:"friendlyName,omitempty"`
 }
 
 type apiError struct {
@@ -65,6 +66,8 @@ func legacyAPIErrorCode(status int, rawMessage json.RawMessage) string {
 	}
 	message = strings.TrimSuffix(strings.TrimSpace(message), ".")
 	switch {
+	case status == http.StatusNotFound && message == "번호를 찾을 수 없습니다":
+		return "number_not_found"
 	case status == http.StatusForbidden && message == "활성 구독이 없습니다":
 		return "no_active_subscription"
 	case status == http.StatusForbidden && message == "접근 권한 없음":
@@ -149,7 +152,7 @@ func (c *client) retryNumber(ctx context.Context, pending pendingIssue) (phoneNu
 	if pending.VerifyOnly {
 		return phoneNumber{}, errors.New("발급 응답이 요청과 일치하지 않았습니다. 콘솔에서 확인한 번호를 가져오세요.")
 	}
-	err := c.checkNumber(ctx, pending.Number)
+	_, err := c.getNumber(ctx, pending.Number)
 	if err == nil {
 		return phoneNumber{}, fmt.Errorf("%s 번호가 이미 이 계정에 있습니다. 콘솔에서 이번 요청으로 발급된 번호인지 확인한 뒤 가져오세요.", pending.Number)
 	}
@@ -160,22 +163,50 @@ func (c *client) retryNumber(ctx context.Context, pending pendingIssue) (phoneNu
 	return c.issueNumber(ctx, pending.Number)
 }
 
-func (c *client) checkNumber(ctx context.Context, number string) error {
+func (c *client) getNumber(ctx context.Context, number string) (phoneNumber, error) {
 	var record phoneNumber
 	err := c.apiRequest(ctx, http.MethodGet, "/numbers/"+url.PathEscape(number), nil, &record)
 	if err != nil {
-		return err
+		return phoneNumber{}, err
 	}
 	if record.Number != number {
-		return errors.New("API 응답의 번호가 조회한 번호와 다릅니다.")
+		return phoneNumber{}, errors.New("API 응답의 번호가 조회한 번호와 다릅니다.")
+	}
+	return record, nil
+}
+
+func (c *client) updateFriendlyName(ctx context.Context, number, friendlyName string) error {
+	payload, err := json.Marshal(struct {
+		FriendlyName string `json:"friendlyName"`
+	}{FriendlyName: friendlyName})
+	if err != nil {
+		return errors.New("번호 별칭 수정 요청을 만들 수 없습니다.")
+	}
+	var updated phoneNumber
+	if err := c.apiRequest(ctx, http.MethodPut, "/numbers/"+url.PathEscape(number), bytes.NewReader(payload), &updated); err != nil {
+		return err
+	}
+	if updated.Number != number || updated.FriendlyName != friendlyName {
+		return errors.New("API 응답에서 요청한 번호와 별칭을 확인할 수 없습니다.")
 	}
 	return nil
 }
 
+func (c *client) releaseNumber(ctx context.Context, number string) error {
+	err := c.apiRequest(ctx, http.MethodDelete, "/numbers/"+url.PathEscape(number), nil, nil)
+	if hasAPICode(err, http.StatusNotFound, "number_not_found") {
+		return nil
+	}
+	return err
+}
+
 func (c *client) apiRequest(ctx context.Context, method, path string, body io.Reader, result any) error {
 	expectedStatus := http.StatusOK
-	if method == http.MethodPost {
+	switch method {
+	case http.MethodPost:
 		expectedStatus = http.StatusCreated
+	case http.MethodDelete:
+		expectedStatus = http.StatusNoContent
 	}
 	endpoint := c.baseURL + "/v1/accounts/" + url.PathEscape(c.accountID) + path
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
@@ -212,6 +243,9 @@ func (c *client) apiRequest(ctx context.Context, method, path string, body io.Re
 			code = legacyAPIErrorCode(resp.StatusCode, failure.Message)
 		}
 		return &apiError{status: resp.StatusCode, code: code}
+	}
+	if expectedStatus == http.StatusNoContent {
+		return nil
 	}
 	if err := decoder.Decode(result); err != nil {
 		return errors.New("한국AI통신 API 응답을 읽을 수 없습니다.")
