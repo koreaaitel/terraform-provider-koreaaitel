@@ -228,8 +228,15 @@ func (w *terraformWorkspace) requirePhoneNumber(address, number, name string) {
 	if err := json.Unmarshal([]byte(out), &state); err != nil {
 		w.t.Fatalf("decode Terraform state: %v\n%s", err, out)
 	}
-	wantType := "DID"
-	if !strings.HasPrefix(number, "070") {
+	var wantType string
+	switch {
+	case strings.HasPrefix(number, "070"):
+		wantType = "DID"
+	case strings.HasPrefix(number, "050"):
+		wantType = "SAFETY"
+	case strings.HasPrefix(number, "080"):
+		wantType = "TOLL_FREE"
+	default:
 		wantType = "REPRESENTATIVE"
 	}
 	for _, resource := range state.Values.Root.Resources {

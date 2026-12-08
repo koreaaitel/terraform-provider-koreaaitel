@@ -11,7 +11,7 @@
 
 | 할 수 있는 일 | Terraform 리소스 | 예제 |
 | --- | --- | --- |
-| 070 번호·대표번호 발급, 별칭, 반납 | [`koreaaitel_phone_number`](docs/resources/phone_number.md) | [070 한 개](examples/phone-number/main.tf) · [070 여러 개](examples/multiple-phone-numbers/main.tf) · [대표번호 한 개](examples/representative-number/main.tf) |
+| 070·대표번호·050·080 발급, 별칭, 반납 | [`koreaaitel_phone_number`](docs/resources/phone_number.md) | [070 한 개](examples/phone-number/main.tf) · [070 여러 개](examples/multiple-phone-numbers/main.tf) · [대표번호 한 개](examples/representative-number/main.tf) · [050·080](examples/safety-and-toll-free/main.tf) |
 
 ## 개발 및 릴리스
 

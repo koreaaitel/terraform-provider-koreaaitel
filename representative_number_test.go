@@ -14,7 +14,7 @@ const (
 
 func TestPhoneNumberRepresentativeLifecycle(t *testing.T) {
 	api, tf := newNumberScenario(t, numberA)
-	api.setRepresentativePool(representativeNumberA)
+	api.setAutomaticPool(representativeRequest, representativeNumberA)
 	tf.useExample("representative-number")
 	tf.applyPlan(map[string]string{representativeNumberAddress: "create"})
 	tf.requirePhoneNumber(representativeNumberAddress, representativeNumberA, "")
@@ -56,7 +56,7 @@ func TestPhoneNumberRepresentativeAllocationRecovery(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			api, tf := newNumberScenario(t)
-			api.setRepresentativePool(representativeNumberA, representativeNumberB)
+			api.setAutomaticPool(representativeRequest, representativeNumberA, representativeNumberB)
 			tf.writeConfig(representativeConfig(`friendly_name = "고객센터"`))
 			api.respond(http.MethodPost, representativeRequest, scenario.response)
 
@@ -130,10 +130,10 @@ resource "koreaaitel_phone_number" "representative" {
 
 func TestPhoneNumberTypeChange(t *testing.T) {
 	api, tf := newNumberScenario(t, numberA)
-	api.setRepresentativePool(representativeNumberA)
-	tf.writeConfig(singleNumberConfig(`type = "TOLL_FREE"`))
+	api.setAutomaticPool(representativeRequest, representativeNumberA)
+	tf.writeConfig(singleNumberConfig(`type = "MOBILE"`))
 	out, err := tf.run("plan", "-input=false", "-no-color")
-	tf.requireFailure(out, err, "DID 또는 REPRESENTATIVE를 입력하세요")
+	tf.requireFailure(out, err, "번호 유형이 올바르지 않습니다")
 	api.requireRequests(t, http.MethodPost, numberA, 0)
 	api.requireRequests(t, http.MethodPost, representativeRequest, 0)
 

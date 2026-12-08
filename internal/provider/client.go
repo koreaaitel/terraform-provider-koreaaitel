@@ -52,7 +52,11 @@ func (e *apiError) Error() string {
 		return "이 계정에서 현재 대표번호를 발급할 수 없습니다. 콘솔에서 이용 중인 요금제와 예약된 변경 사항을 확인하세요."
 	case "representative_number_pool_empty":
 		return "발급 가능한 대표번호가 없습니다. 잠시 후 다시 실행하세요."
-	case "quota_exceeded":
+	case "plan_not_supported":
+		return "현재 요금제로는 요청한 번호를 발급할 수 없습니다. 콘솔에서 요금제를 확인하세요."
+	case "pool_empty":
+		return "발급 가능한 번호가 없습니다. 잠시 후 다시 실행하세요."
+	case "quota_exceeded", "limit_reached":
 		return "계정의 번호 발급 한도에 도달했습니다. 한국AI통신 콘솔에서 제공 회선 수와 보유 번호를 확인하세요."
 	}
 	if e.code != "" {
@@ -135,19 +139,27 @@ func (c *client) allocateNumber(ctx context.Context) (phoneNumber, error) {
 	return phoneNumber{}, errors.New("발급 가능한 070 번호가 없습니다. 잠시 후 다시 실행하세요.")
 }
 
-func (c *client) allocateRepresentativeNumber(ctx context.Context) (phoneNumber, error) {
+func (c *client) allocateAutomaticNumber(ctx context.Context, numberType phoneNumberType) (phoneNumber, error) {
+	kind := phoneNumberKinds[numberType]
+	var body io.Reader
+	if numberType == safetyNumber {
+		body = strings.NewReader("{}")
+	}
 	var number phoneNumber
-	err := c.apiRequest(ctx, http.MethodPost, "/representative-numbers", nil, &number)
-	if err == nil && number.NumberType == "representative" && representativeNumberPattern.MatchString(number.Number) {
-		return number, nil
-	}
+	err := c.apiRequest(ctx, http.MethodPost, kind.issuePath, body, &number)
 	if err == nil {
-		err = errors.New("API 응답에서 발급된 대표번호를 확인할 수 없습니다.")
+		// 050·080 전용 발급 응답은 numberType을 돌려주지 않는다.
+		typeMatches := strings.EqualFold(number.NumberType, kind.apiType) ||
+			(numberType != representativeNumber && number.NumberType == "")
+		if typeMatches && numberType.matches(number.Number) {
+			return number, nil
+		}
+		err = fmt.Errorf("API 응답에서 발급된 %s를 확인할 수 없습니다.", kind.label)
 	}
-	if isDefinitiveIssueRejection(err) {
+	if isDefinitiveIssueRejection(err) || hasAPICode(err, http.StatusServiceUnavailable, "pool_empty") {
 		return phoneNumber{}, err
 	}
-	// 대표번호는 서버가 고르므로 같은 번호를 지정해 재요청할 수 없다.
+	// 서버가 고르는 번호는 같은 번호를 지정해 재요청할 수 없다.
 	return phoneNumber{}, &unconfirmedIssue{pendingIssue: pendingIssue{VerifyOnly: true}, cause: err}
 }
 

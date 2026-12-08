@@ -17,13 +17,20 @@ const (
 	numberC = "07099990003"
 
 	numbersPath           = "/v1/accounts/" + testAccountID + "/numbers"
-	representativePath    = "/v1/accounts/" + testAccountID + "/representative-numbers"
 	representativeRequest = "representative"
+	safetyRequest         = "safety050"
+	tollFreeRequest       = "tollfree080"
 )
+
+var automaticNumberPaths = map[string]string{
+	"/v1/accounts/" + testAccountID + "/representative-numbers": representativeRequest,
+	"/v1/accounts/" + testAccountID + "/safety-numbers":         safetyRequest,
+	"/v1/accounts/" + testAccountID + "/toll-free-numbers":      tollFreeRequest,
+}
 
 type numberAPIRequest struct {
 	method string
-	target string // "available" 또는 번호
+	target string // 후보 목록, 자동 발급 번호 유형, 또는 번호
 }
 
 type numberAPIResponse struct {
@@ -34,22 +41,23 @@ type numberAPIResponse struct {
 }
 
 type numberAPIFixture struct {
-	mu              sync.Mutex
-	pool            []string
-	numbers         map[string]string
-	requests        map[numberAPIRequest]int
-	responses       map[numberAPIRequest][]numberAPIResponse
-	candidates      []string
-	representatives []string
+	mu             sync.Mutex
+	pool           []string
+	numbers        map[string]string
+	requests       map[numberAPIRequest]int
+	responses      map[numberAPIRequest][]numberAPIResponse
+	candidates     []string
+	automaticPools map[string][]string
 }
 
 func newNumberScenario(t *testing.T, pool ...string) (*numberAPIFixture, *terraformWorkspace) {
 	t.Helper()
 	fixture := &numberAPIFixture{
-		pool:      pool,
-		numbers:   make(map[string]string),
-		requests:  make(map[numberAPIRequest]int),
-		responses: make(map[numberAPIRequest][]numberAPIResponse),
+		pool:           pool,
+		numbers:        make(map[string]string),
+		requests:       make(map[numberAPIRequest]int),
+		responses:      make(map[numberAPIRequest][]numberAPIResponse),
+		automaticPools: make(map[string][]string),
 	}
 	server := httptest.NewServer(http.HandlerFunc(fixture.serveHTTP))
 	t.Cleanup(server.Close)
@@ -69,10 +77,10 @@ func (f *numberAPIFixture) setCandidates(numbers ...string) {
 	f.candidates = numbers
 }
 
-func (f *numberAPIFixture) setRepresentativePool(numbers ...string) {
+func (f *numberAPIFixture) setAutomaticPool(kind string, numbers ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.representatives = numbers
+	f.automaticPools[kind] = numbers
 }
 
 func (f *numberAPIFixture) setNumber(number, name string) {
@@ -124,12 +132,24 @@ func (f *numberAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	target := strings.TrimPrefix(req.URL.Path, numbersPath+"/")
-	if req.Method == http.MethodPost && req.URL.Path == representativePath {
-		if req.ContentLength != 0 || req.Header.Get("Idempotency-Key") != "" {
+	automaticType := ""
+	if req.Method == http.MethodPost {
+		automaticType = automaticNumberPaths[req.URL.Path]
+	}
+	if automaticType != "" {
+		var validBody bool
+		if automaticType == safetyRequest {
+			var body map[string]json.RawMessage
+			validBody = req.Header.Get("Content-Type") == "application/json" &&
+				json.NewDecoder(req.Body).Decode(&body) == nil && body != nil && len(body) == 0
+		} else {
+			validBody = req.ContentLength == 0
+		}
+		if !validBody || req.Header.Get("Idempotency-Key") != "" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		target = representativeRequest
+		target = automaticType
 	} else if req.Method == http.MethodPost && req.URL.Path == numbersPath {
 		var body struct {
 			Number string `json:"number"`
@@ -176,16 +196,21 @@ func (f *numberAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if request == (numberAPIRequest{http.MethodPost, representativeRequest}) {
-		for _, number := range f.representatives {
+	if automaticType != "" {
+		for _, number := range f.automaticPools[automaticType] {
 			if _, issued := f.numbers[number]; !issued {
 				target = number
 				break
 			}
 		}
-		if target == representativeRequest {
-			w.WriteHeader(http.StatusConflict)
-			fmt.Fprint(w, `{"error":"대표번호 풀이 비어있습니다"}`)
+		if target == automaticType {
+			if automaticType == representativeRequest {
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprint(w, `{"error":"대표번호 풀이 비어있습니다"}`)
+			} else {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				fmt.Fprint(w, `{"code":"pool_empty"}`)
+			}
 			return
 		}
 	}
@@ -199,6 +224,14 @@ func (f *numberAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		f.numbers[target] = ""
 		w.WriteHeader(http.StatusCreated)
+		if automaticType == safetyRequest {
+			fmt.Fprintf(w, `{"number":%q,"forwardMode":"carrier_direct","forwardTargets":[],"carrierStatus":"pending"}`, target)
+			return
+		}
+		if automaticType == tollFreeRequest {
+			fmt.Fprintf(w, `{"number":%q,"routingType":"webhook","configured":false,"friendlyName":null}`, target)
+			return
+		}
 	} else if !issued {
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"error":"번호를 찾을 수 없습니다","code":"number_not_found"}`)
@@ -232,8 +265,11 @@ func (f *numberAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		name = &alias
 	}
 	numberType := "did"
-	if slices.Contains(f.representatives, target) {
-		numberType = "representative"
+	for kind, pool := range f.automaticPools {
+		if slices.Contains(pool, target) {
+			numberType = kind
+			break
+		}
 	}
 	json.NewEncoder(w).Encode(map[string]any{"number": target, "friendlyName": name, "numberType": numberType})
 }
