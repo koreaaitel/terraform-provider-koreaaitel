@@ -30,22 +30,30 @@ type agentResource struct {
 }
 
 type agentModel struct {
-	AccountID    types.String `tfsdk:"account_id"`
-	AgentID      types.String `tfsdk:"agent_id"`
-	Name         types.String `tfsdk:"name"`
-	Instructions types.String `tfsdk:"instructions"`
-	Greeting     types.Bool   `tfsdk:"greeting"`
+	AccountID     types.String `tfsdk:"account_id"`
+	AgentID       types.String `tfsdk:"agent_id"`
+	Name          types.String `tfsdk:"name"`
+	Instructions  types.String `tfsdk:"instructions"`
+	Greeting      types.Bool   `tfsdk:"greeting"`
+	Configuration types.Object `tfsdk:"configuration"`
 }
 
-type agentSettings struct {
+type agentFields struct {
 	Name         *string `json:"name,omitempty"`
 	Instructions *string `json:"instructions,omitempty"`
 	Greeting     *bool   `json:"greeting,omitempty"`
 }
 
+type agentSettings struct {
+	agentFields
+	Configuration *json.RawMessage `json:"configuration,omitempty"`
+}
+
 type agentRecord struct {
 	AgentID string `json:"agentId"`
-	agentSettings
+	agentFields
+	Configuration      json.RawMessage `json:"configuration"`
+	voiceConfiguration agentVoiceConfiguration
 }
 
 func (*agentResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -82,6 +90,7 @@ func (*agentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				Description:   "통화가 연결되면 에이전트가 먼저 인사할지 지정합니다.",
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
+			"configuration": agentConfigurationSchema(),
 		},
 	}
 }
@@ -112,16 +121,19 @@ func (*agentResource) ValidateConfig(ctx context.Context, req resource.ValidateC
 	if !config.Instructions.IsUnknown() && len(utf16.Encode([]rune(config.Instructions.ValueString()))) > 16000 {
 		resp.Diagnostics.AddAttributeError(path.Root("instructions"), "에이전트 지침이 너무 깁니다.", "지침은 최대 16,000자로 입력하세요.")
 	}
+	validateAgentConfiguration(config.Configuration, &resp.Diagnostics)
 }
 
 func (*agentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.State.Raw.IsNull() {
-		return
+	if !req.State.Raw.IsNull() {
+		var id types.String
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("agent_id"), &id)...)
+		if !resp.Diagnostics.HasError() && id.IsNull() {
+			resp.Diagnostics.AddError("에이전트 생성 결과를 확인해야 합니다.", pendingAgentHelp)
+		}
 	}
-	var id types.String
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("agent_id"), &id)...)
-	if !resp.Diagnostics.HasError() && id.IsNull() {
-		resp.Diagnostics.AddError("에이전트 생성 결과를 확인해야 합니다.", pendingAgentHelp)
+	if !resp.Diagnostics.HasError() && !req.Plan.Raw.IsNull() {
+		planAgentConfiguration(ctx, req, resp)
 	}
 }
 
@@ -133,6 +145,10 @@ func (r *agentResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 	plan.AccountID = types.StringValue(r.client.accountID)
 	changes := plan.changesFrom(agentModel{})
+	if err := r.client.setAgentConfiguration(ctx, "", plan.Configuration, &changes); err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("configuration"), "에이전트 실행 설정을 적용하지 못했습니다.", err.Error())
+		return
+	}
 	record, err := r.client.requestAgent(ctx, http.MethodPost, "", &changes)
 	if isDefinitiveCreateRejection(err) {
 		resp.Diagnostics.AddError("에이전트를 생성하지 못했습니다.", err.Error())
@@ -196,6 +212,12 @@ func (r *agentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		return
 	}
 	changes := plan.changesFrom(state)
+	if !plan.Configuration.Equal(state.Configuration) {
+		if err := r.client.setAgentConfiguration(ctx, state.AgentID.ValueString(), plan.Configuration, &changes); err != nil {
+			resp.Diagnostics.AddAttributeError(path.Root("configuration"), "에이전트 실행 설정을 적용하지 못했습니다.", err.Error())
+			return
+		}
+	}
 	if (changes != agentSettings{}) {
 		if _, err := r.client.requestAgent(ctx, http.MethodPatch, state.AgentID.ValueString(), &changes); err != nil {
 			resp.Diagnostics.AddError("에이전트를 수정하지 못했습니다.", err.Error())
@@ -245,7 +267,7 @@ func (r *agentResource) ImportState(ctx context.Context, req resource.ImportStat
 		resp.Diagnostics.AddError("에이전트를 가져오지 못했습니다.", err.Error())
 		return
 	}
-	state := agentModel{AccountID: types.StringValue(accountID)}
+	state := agentModel{AccountID: types.StringValue(accountID), Configuration: types.ObjectNull(agentConfigurationTypes)}
 	state.readAgent(record)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
@@ -257,6 +279,9 @@ func (m *agentModel) readAgent(record agentRecord) {
 	}
 	m.Instructions = types.StringPointerValue(record.Instructions)
 	m.Greeting = types.BoolPointerValue(record.Greeting)
+	if !m.Configuration.IsNull() {
+		m.Configuration = record.voiceConfiguration.value()
+	}
 }
 
 func (m agentModel) changesFrom(previous agentModel) agentSettings {
@@ -299,10 +324,21 @@ func (c *client) requestAgent(ctx context.Context, method, id string, changes *a
 		record.Name == nil || record.Instructions == nil || record.Greeting == nil {
 		return agentRecord{}, errors.New("API 응답에서 에이전트의 ID와 설정을 확인하지 못했습니다.")
 	}
+	if len(record.Configuration) != 0 {
+		if err := json.Unmarshal(record.Configuration, &record.voiceConfiguration); err != nil {
+			return agentRecord{}, errors.New("API 응답에서 에이전트의 실행 설정을 확인하지 못했습니다.")
+		}
+	}
 	if changes != nil && ((changes.Name != nil && *changes.Name != *record.Name) ||
 		(changes.Instructions != nil && *changes.Instructions != *record.Instructions) ||
 		!matchesBoolOption(changes.Greeting, record.Greeting)) {
 		return agentRecord{}, errors.New("API 응답의 에이전트 설정이 요청과 다릅니다.")
+	}
+	if changes != nil && changes.Configuration != nil {
+		var requested agentVoiceConfiguration
+		if err := json.Unmarshal(*changes.Configuration, &requested); err != nil || requested != record.voiceConfiguration {
+			return agentRecord{}, errors.New("API 응답의 에이전트 실행 설정이 요청과 다릅니다.")
+		}
 	}
 	return record, nil
 }
