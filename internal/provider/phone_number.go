@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -26,55 +27,97 @@ var forbiddenFriendlyNameCharacters = regexp.MustCompile(`[\p{Cc}\p{Zl}\p{Zp}\x{
 
 const pendingNumberState = "pending_phone_number"
 
+type phoneNumberType string
+
+const (
+	didNumber            phoneNumberType = "DID"
+	representativeNumber phoneNumberType = "REPRESENTATIVE"
+)
+
 type phoneNumberResource struct {
-	client         *client
-	representative bool
+	client *client
 }
 
 type phoneNumberModel struct {
 	AccountID    types.String `tfsdk:"account_id"`
 	Number       types.String `tfsdk:"number"`
 	FriendlyName types.String `tfsdk:"friendly_name"`
+	Type         types.String `tfsdk:"type"`
 }
 
-func (r *phoneNumberResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (*phoneNumberResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_phone_number"
-	if r.representative {
-		resp.TypeName = req.ProviderTypeName + "_representative_number"
-	}
 }
 
-func (r *phoneNumberResource) numberLabel() string {
-	if r.representative {
+func (numberType phoneNumberType) label() string {
+	if numberType == representativeNumber {
 		return "대표번호"
 	}
 	return "070 번호"
 }
 
-func (r *phoneNumberResource) validNumber(number string) bool {
-	if r.representative {
+func (numberType phoneNumberType) matches(number string) bool {
+	switch numberType {
+	case didNumber:
+		return numberPattern.MatchString(number)
+	case representativeNumber:
 		return representativeNumberPattern.MatchString(number)
+	default:
+		return false
 	}
-	return numberPattern.MatchString(number)
 }
 
-func (r *phoneNumberResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	label := r.numberLabel()
+func (*phoneNumberResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: label + " 한 개를 발급합니다. 리소스를 삭제하면 번호를 반납합니다.",
+		Version:     1,
+		Description: "070 번호 또는 대표번호 한 개를 발급합니다. 리소스를 삭제하면 번호를 반납합니다.",
 		Attributes: map[string]schema.Attribute{
+			"type": schema.StringAttribute{
+				Optional:      true,
+				Computed:      true,
+				Default:       stringdefault.StaticString(string(didNumber)),
+				Description:   "번호 유형입니다. 070 번호는 DID, 대표번호는 REPRESENTATIVE입니다. 기본값은 DID이며, 변경하면 번호가 교체됩니다.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+			},
 			"account_id": schema.StringAttribute{
 				Computed: true, Description: "번호를 보유한 한국AI통신 계정 ID입니다.",
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"number": schema.StringAttribute{
-				Computed: true, Description: "배정된 " + label + "입니다. 발급 확인 대기 중에는 값이 비어 있습니다.",
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+				Computed: true, Description: "배정된 번호입니다. 발급 확인 대기 중에는 값이 비어 있습니다.",
 			},
 			"friendly_name": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
 				Description: "번호의 별칭입니다. 최대 50자입니다. 생략하면 기존 별칭을 유지하고, 빈 문자열을 지정하면 지웁니다.",
+			},
+		},
+	}
+}
+
+func (*phoneNumberResource) UpgradeState(_ context.Context) map[int64]resource.StateUpgrader {
+	return map[int64]resource.StateUpgrader{
+		0: {
+			PriorSchema: &schema.Schema{Attributes: map[string]schema.Attribute{
+				"account_id":    schema.StringAttribute{Computed: true},
+				"number":        schema.StringAttribute{Computed: true},
+				"friendly_name": schema.StringAttribute{Optional: true, Computed: true},
+			}},
+			StateUpgrader: func(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
+				var old struct {
+					AccountID    types.String `tfsdk:"account_id"`
+					Number       types.String `tfsdk:"number"`
+					FriendlyName types.String `tfsdk:"friendly_name"`
+				}
+				resp.Diagnostics.Append(req.State.Get(ctx, &old)...)
+				if resp.Diagnostics.HasError() {
+					return
+				}
+				resp.Diagnostics.Append(resp.State.Set(ctx, phoneNumberModel{
+					AccountID:    old.AccountID,
+					Number:       old.Number,
+					FriendlyName: old.FriendlyName,
+					Type:         types.StringValue(string(didNumber)),
+				})...)
 			},
 		},
 	}
@@ -88,10 +131,20 @@ func trimFriendlyName(value string) string {
 }
 
 func (*phoneNumberResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	typePath := path.Root("type")
+	var numberType types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, typePath, &numberType)...)
+	if !numberType.IsNull() && !numberType.IsUnknown() {
+		value := phoneNumberType(numberType.ValueString())
+		if value != didNumber && value != representativeNumber {
+			resp.Diagnostics.AddAttributeError(typePath, "번호 유형이 올바르지 않습니다.", "DID 또는 REPRESENTATIVE를 입력하세요.")
+		}
+	}
+
 	namePath := path.Root("friendly_name")
 	var name types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, namePath, &name)...)
-	if resp.Diagnostics.HasError() || name.IsNull() || name.IsUnknown() {
+	if name.IsNull() || name.IsUnknown() {
 		return
 	}
 	value := trimFriendlyName(name.ValueString())
@@ -118,11 +171,18 @@ func (r *phoneNumberResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 	state.AccountID = types.StringValue(r.client.accountID)
-	allocate := r.client.allocateNumber
-	if r.representative {
-		allocate = r.client.allocateRepresentativeNumber
+	numberType := phoneNumberType(state.Type.ValueString())
+	var number phoneNumber
+	var err error
+	switch numberType {
+	case didNumber:
+		number, err = r.client.allocateNumber(ctx)
+	case representativeNumber:
+		number, err = r.client.allocateRepresentativeNumber(ctx)
+	default:
+		resp.Diagnostics.AddError("번호 유형을 확인할 수 없습니다.", "DID 또는 REPRESENTATIVE를 입력하세요.")
+		return
 	}
-	number, err := allocate(ctx)
 	var pending *unconfirmedIssue
 	if errors.As(err, &pending) && !pending.VerifyOnly {
 		number, err = r.client.retryNumber(ctx, pending.pendingIssue)
@@ -137,11 +197,11 @@ func (r *phoneNumberResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 	if pending == nil {
-		resp.Diagnostics.AddError(r.numberLabel()+"를 발급하지 못했습니다.", err.Error())
+		resp.Diagnostics.AddError(numberType.label()+"를 발급하지 못했습니다.", err.Error())
 		return
 	}
 
-	// 확인 대기를 상태에 남겨 다음 apply에서도 이미 선택한 번호만 조회한다.
+	// 발급 확인 대기 상태를 저장해 다음 apply에서 추가 발급을 막는다.
 	state.Number = types.StringNull()
 	if state.FriendlyName.IsUnknown() {
 		state.FriendlyName = types.StringNull()
@@ -155,10 +215,10 @@ func (r *phoneNumberResource) Create(ctx context.Context, req resource.CreateReq
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	if !resp.Diagnostics.HasError() {
 		detail := fmt.Sprintf("%s 번호의 발급 결과가 불분명합니다. %s", pending.Number, err.Error())
-		if r.representative {
+		if numberType == representativeNumber {
 			detail = err.Error() + "\n\n콘솔에서 대표번호 발급 내역을 확인한 뒤 기존 번호를 가져오세요."
 		}
-		resp.Diagnostics.AddWarning(r.numberLabel()+" 발급 확인 대기", detail)
+		resp.Diagnostics.AddWarning(numberType.label()+" 발급 확인 대기", detail)
 	}
 }
 
@@ -182,17 +242,26 @@ func (*phoneNumberResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
-	var state phoneNumberModel
+	var state, plan phoneNumberModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if !resp.Diagnostics.HasError() && state.Number.IsNull() {
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("number"), types.StringUnknown())...)
-		var configuredName types.String
-		namePath := path.Root("friendly_name")
-		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, namePath, &configuredName)...)
-		if !resp.Diagnostics.HasError() && configuredName.IsNull() {
-			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, namePath, types.StringUnknown())...)
-		}
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() || !state.Type.Equal(plan.Type) {
+		return
 	}
+
+	// 같은 번호의 설정을 수정하면 번호와 계정은 그대로다. 번호 유형을 바꾸면 새 번호를 발급한다.
+	plan.AccountID = state.AccountID
+	if state.Number.IsNull() {
+		plan.Number = types.StringUnknown()
+		var configuredName types.String
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("friendly_name"), &configuredName)...)
+		if configuredName.IsNull() {
+			plan.FriendlyName = types.StringUnknown()
+		}
+	} else {
+		plan.Number = state.Number
+	}
+	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 }
 
 func (r *phoneNumberResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -209,13 +278,14 @@ func (r *phoneNumberResource) Read(ctx context.Context, req resource.ReadRequest
 		return
 	}
 
-	current, err := r.getNumber(ctx, state.Number.ValueString())
+	numberType := phoneNumberType(state.Type.ValueString())
+	current, err := r.getNumber(ctx, numberType, state.Number.ValueString())
 	if hasAPICode(err, http.StatusNotFound, "number_not_found") {
 		resp.State.RemoveResource(ctx)
 		return
 	}
 	if err != nil {
-		resp.Diagnostics.AddError(r.numberLabel()+"를 조회하지 못했습니다.", err.Error())
+		resp.Diagnostics.AddError(numberType.label()+"를 조회하지 못했습니다.", err.Error())
 		return
 	}
 	if state.FriendlyName.IsNull() || trimFriendlyName(state.FriendlyName.ValueString()) != current.FriendlyName {
@@ -224,12 +294,18 @@ func (r *phoneNumberResource) Read(ctx context.Context, req resource.ReadRequest
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-func (r *phoneNumberResource) getNumber(ctx context.Context, number string) (phoneNumber, error) {
+func (r *phoneNumberResource) getNumber(ctx context.Context, numberType phoneNumberType, number string) (phoneNumber, error) {
 	record, err := r.client.getNumber(ctx, number)
-	if err == nil && r.representative && record.NumberType != "representative" {
-		return phoneNumber{}, errors.New("조회한 번호의 유형이 대표번호와 일치하지 않습니다.")
+	if err != nil {
+		return phoneNumber{}, err
 	}
-	return record, err
+	// 이전 070 번호 응답은 유형 필드가 비어 있을 수 있다.
+	apiType := strings.ToUpper(record.NumberType)
+	if !numberType.matches(record.Number) ||
+		(apiType != string(numberType) && !(numberType == didNumber && apiType == "")) {
+		return phoneNumber{}, fmt.Errorf("조회한 번호의 유형이 %s와 일치하지 않습니다.", numberType)
+	}
+	return record, nil
 }
 
 func (r *phoneNumberResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -244,6 +320,7 @@ func (r *phoneNumberResource) Update(ctx context.Context, req resource.UpdateReq
 		resp.Diagnostics.AddError("한국AI통신 계정이 변경되었습니다.", "이 번호를 보유한 계정 ID로 프로바이더를 설정한 뒤 다시 시도하세요.")
 		return
 	}
+	numberType := phoneNumberType(state.Type.ValueString())
 	if !state.Number.IsNull() {
 		if !plannedName.IsNull() && !plannedName.IsUnknown() {
 			name := trimFriendlyName(plannedName.ValueString())
@@ -258,7 +335,7 @@ func (r *phoneNumberResource) Update(ctx context.Context, req resource.UpdateReq
 		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 		return
 	}
-	if r.representative {
+	if numberType == representativeNumber {
 		resp.Diagnostics.AddError("대표번호 발급 결과를 확인해야 합니다.", "중복 발급을 막기 위해 새 번호를 요청하지 않았습니다. 콘솔에서 발급 내역을 확인한 뒤 기존 대표번호를 가져오세요.")
 		return
 	}
@@ -325,29 +402,35 @@ func (r *phoneNumberResource) Delete(ctx context.Context, req resource.DeleteReq
 		return
 	}
 	number := state.Number.ValueString()
-	if !r.validNumber(number) {
-		resp.Diagnostics.AddError("반납할 "+r.numberLabel()+"가 올바르지 않습니다.", "Terraform 상태에 저장된 번호를 확인하세요.")
+	numberType := phoneNumberType(state.Type.ValueString())
+	if !numberType.matches(number) {
+		resp.Diagnostics.AddError("반납할 "+numberType.label()+"가 올바르지 않습니다.", "Terraform 상태에 저장된 번호를 확인하세요.")
 		return
 	}
 	if err := r.client.releaseNumber(ctx, number); err != nil {
-		resp.Diagnostics.AddError(r.numberLabel()+"를 반납하지 못했습니다.", err.Error())
+		resp.Diagnostics.AddError(numberType.label()+"를 반납하지 못했습니다.", err.Error())
 	}
 }
 
 func (r *phoneNumberResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	accountID, number, ok := strings.Cut(req.ID, "/")
-	if !ok || accountID != r.client.accountID || !r.validNumber(number) {
-		resp.Diagnostics.AddError("번호 가져오기 ID의 형식이 잘못되었습니다.", "<계정 ID>/<"+r.numberLabel()+"> 형식을 사용하세요. 프로바이더에 설정된 계정 ID와 일치해야 합니다.")
+	numberType := didNumber
+	if representativeNumber.matches(number) {
+		numberType = representativeNumber
+	}
+	if !ok || accountID != r.client.accountID || !numberType.matches(number) {
+		resp.Diagnostics.AddError("번호 가져오기 ID의 형식이 잘못되었습니다.", "<계정 ID>/<번호> 형식을 사용하세요. 프로바이더에 설정한 계정의 070 번호 또는 대표번호를 입력하세요.")
 		return
 	}
-	record, err := r.getNumber(ctx, number)
+	record, err := r.getNumber(ctx, numberType, number)
 	if err != nil {
-		resp.Diagnostics.AddError(r.numberLabel()+"를 가져오지 못했습니다.", err.Error())
+		resp.Diagnostics.AddError(numberType.label()+"를 가져오지 못했습니다.", err.Error())
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &phoneNumberModel{
 		AccountID:    types.StringValue(accountID),
-		Number:       types.StringValue(number),
+		Number:       types.StringValue(record.Number),
 		FriendlyName: types.StringValue(record.FriendlyName),
+		Type:         types.StringValue(string(numberType)),
 	})...)
 }

@@ -219,6 +219,7 @@ func (w *terraformWorkspace) requirePhoneNumber(address, number, name string) {
 					Values  struct {
 						Number       string `json:"number"`
 						FriendlyName string `json:"friendly_name"`
+						Type         string `json:"type"`
 					}
 				}
 			} `json:"root_module"`
@@ -227,11 +228,15 @@ func (w *terraformWorkspace) requirePhoneNumber(address, number, name string) {
 	if err := json.Unmarshal([]byte(out), &state); err != nil {
 		w.t.Fatalf("decode Terraform state: %v\n%s", err, out)
 	}
+	wantType := "DID"
+	if !strings.HasPrefix(number, "070") {
+		wantType = "REPRESENTATIVE"
+	}
 	for _, resource := range state.Values.Root.Resources {
 		if resource.Address == address {
-			if resource.Values.Number != number || resource.Values.FriendlyName != name {
-				w.t.Fatalf("state for %s = (%q, %q), want (%q, %q)",
-					address, resource.Values.Number, resource.Values.FriendlyName, number, name)
+			if resource.Values.Number != number || resource.Values.FriendlyName != name || resource.Values.Type != wantType {
+				w.t.Fatalf("state for %s = (%q, %q, %q), want (%q, %q, %q)",
+					address, resource.Values.Number, resource.Values.FriendlyName, resource.Values.Type, number, name, wantType)
 			}
 			return
 		}

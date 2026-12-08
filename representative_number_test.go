@@ -7,12 +7,12 @@ import (
 )
 
 const (
-	representativeNumberAddress = "koreaaitel_representative_number.main"
+	representativeNumberAddress = "koreaaitel_phone_number.representative"
 	representativeNumberA       = "15880001"
 	representativeNumberB       = "18770002"
 )
 
-func TestRepresentativeNumberLifecycle(t *testing.T) {
+func TestPhoneNumberRepresentativeLifecycle(t *testing.T) {
 	api, tf := newNumberScenario(t, numberA)
 	api.setRepresentativePool(representativeNumberA)
 	tf.useExample("representative-number")
@@ -42,7 +42,7 @@ func TestRepresentativeNumberLifecycle(t *testing.T) {
 	tf.requirePlan(nil)
 }
 
-func TestRepresentativeNumberAllocationRecovery(t *testing.T) {
+func TestPhoneNumberRepresentativeAllocationRecovery(t *testing.T) {
 	for _, scenario := range []struct {
 		name     string
 		response numberAPIResponse
@@ -84,7 +84,7 @@ func TestRepresentativeNumberAllocationRecovery(t *testing.T) {
 	}
 }
 
-func TestRepresentativeNumberDiagnostics(t *testing.T) {
+func TestPhoneNumberRepresentativeDiagnostics(t *testing.T) {
 	for _, scenario := range []struct {
 		name, response, guidance string
 		status                   int
@@ -107,26 +107,50 @@ func TestRepresentativeNumberDiagnostics(t *testing.T) {
 	}
 }
 
-func TestRepresentativeNumberImportRejectsOtherTypes(t *testing.T) {
+func TestPhoneNumberRepresentativeImportRejectsOtherTypes(t *testing.T) {
 	api, tf := newNumberScenario(t, numberA)
 	api.setNumber(numberA, "")
 	api.setNumber(representativeNumberA, "")
 	tf.writeConfig(representativeConfig(""))
 
-	out, err := tf.run("import", "-input=false", "-no-color", representativeNumberAddress, testAccountID+"/"+numberA)
-	tf.requireFailure(out, err, "번호 가져오기 ID의 형식이 잘못되었습니다")
-	api.requireRequests(t, http.MethodGet, numberA, 0)
-
-	out, err = tf.run("import", "-input=false", "-no-color", representativeNumberAddress, testAccountID+"/"+representativeNumberA)
-	tf.requireFailure(out, err, "조회한 번호의 유형이 대표번호와 일치하지 않습니다")
+	out, err := tf.run("import", "-input=false", "-no-color", representativeNumberAddress, testAccountID+"/"+representativeNumberA)
+	tf.requireFailure(out, err, "조회한 번호의 유형이 REPRESENTATIVE와 일치하지 않습니다")
 	tf.requirePlan(map[string]string{representativeNumberAddress: "create"})
 	api.requireRequests(t, http.MethodPost, representativeRequest, 0)
 }
 
 func representativeConfig(attributes string) string {
 	return testProviderConfig + fmt.Sprintf(`
-resource "koreaaitel_representative_number" "main" {
+resource "koreaaitel_phone_number" "representative" {
+  type = "REPRESENTATIVE"
   %s
 }
 `, attributes)
+}
+
+func TestPhoneNumberTypeChange(t *testing.T) {
+	api, tf := newNumberScenario(t, numberA)
+	api.setRepresentativePool(representativeNumberA)
+	tf.writeConfig(singleNumberConfig(`type = "TOLL_FREE"`))
+	out, err := tf.run("plan", "-input=false", "-no-color")
+	tf.requireFailure(out, err, "DID 또는 REPRESENTATIVE를 입력하세요")
+	api.requireRequests(t, http.MethodPost, numberA, 0)
+	api.requireRequests(t, http.MethodPost, representativeRequest, 0)
+
+	tf.writeConfig(singleNumberConfig(`friendly_name = "기존 070"`))
+	tf.applyPlan(map[string]string{phoneNumberAddress: "create"})
+	tf.requirePhoneNumber(phoneNumberAddress, numberA, "기존 070")
+
+	// Declaring the existing default explicitly is a no-op.
+	tf.writeConfig(singleNumberConfig("type = \"DID\"\n  friendly_name = \"기존 070\""))
+	tf.requirePlan(nil)
+
+	tf.writeConfig(singleNumberConfig(`type = "REPRESENTATIVE"`))
+	tf.applyPlan(map[string]string{phoneNumberAddress: "delete,create"})
+	tf.requirePhoneNumber(phoneNumberAddress, representativeNumberA, "")
+	tf.requirePlan(nil)
+	api.requireReleased(t, numberA)
+	api.requireNumber(t, representativeNumberA, "")
+	api.requireRequests(t, http.MethodDelete, numberA, 1)
+	api.requireRequests(t, http.MethodPost, representativeRequest, 1)
 }

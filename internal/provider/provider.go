@@ -96,10 +96,7 @@ func configValue(value types.String, environment string) string {
 }
 
 func (*koreaaitelProvider) Resources(_ context.Context) []func() resource.Resource {
-	return []func() resource.Resource{
-		func() resource.Resource { return &phoneNumberResource{} },
-		func() resource.Resource { return &phoneNumberResource{representative: true} },
-	}
+	return []func() resource.Resource{func() resource.Resource { return &phoneNumberResource{} }}
 }
 
 func (*koreaaitelProvider) DataSources(_ context.Context) []func() datasource.DataSource {

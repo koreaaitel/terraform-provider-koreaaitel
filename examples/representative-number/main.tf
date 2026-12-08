@@ -6,8 +6,10 @@ terraform {
   }
 }
 
-resource "koreaaitel_representative_number" "main" {}
+resource "koreaaitel_phone_number" "representative" {
+  type = "REPRESENTATIVE"
+}
 
 output "representative_number" {
-  value = koreaaitel_representative_number.main.number
+  value = koreaaitel_phone_number.representative.number
 }
