@@ -1,0 +1,21 @@
+# 시작하기
+
+## 계정과 API 키 설정
+
+1. [API 키 화면](https://platform.koreaaitel.com/api-keys)에서 계정 ID와 API 키를 확인합니다. 개인 계정은 본인확인, 사업자 계정은 사업자 인증이 필요합니다.
+2. 계정 ID와 API 키를 각각 `KOREAAITEL_ACCOUNT_ID`, `KOREAAITEL_API_KEY` 환경변수로 설정합니다. CI에서는 API 키를 Secret으로 전달합니다.
+
+API 키를 Terraform 설정에서 전달하는 방법과 지원하는 키 종류는 [인증 설정](../docs/index.md#인증-설정)을 참고하세요.
+
+## 070 번호 발급
+
+[번호 한 개 예제](phone-number/main.tf) 또는 [번호 여러 개 예제](multiple-phone-numbers/main.tf)를 새 디렉터리에 `main.tf`로 저장합니다. 예제와 호환되는 버전이 Terraform Registry에 게시되면 그 디렉터리에서 아래 명령을 실행합니다. 게시 전에 소스로 빌드해 확인하려면 [로컬 개발 안내](../docs/development/README.md)를 참고하세요.
+
+```sh
+terraform init
+terraform apply
+```
+
+발급 결과는 단일 번호의 경우 `phone_number` 출력에서, 여러 번호의 경우 `phone_numbers` 출력의 회선 이름별 값에서 확인합니다.
+
+[번호 관리](../docs/README.md) · [프로바이더 홈](../README.md)

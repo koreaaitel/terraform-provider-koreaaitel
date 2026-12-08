@@ -5,18 +5,11 @@ description: Terraform으로 한국AI통신 070 번호를 발급하고 조회합
 
 # 한국AI통신 프로바이더
 
-Terraform 리소스 하나에 한국AI통신 070 번호 하나가 배정됩니다. 번호가 여러 개 필요하면 [여러 번호 예제](https://github.com/koreaaitel/terraform-provider-koreaaitel/blob/main/examples/multiple-phone-numbers/main.tf)를 사용하세요.
+Terraform 리소스 하나에 한국AI통신 070 번호 하나가 배정됩니다.
 
 ## 시작하기
 
-1. [한국AI통신 API 키 화면](https://platform.koreaaitel.com/api-keys)에서 계정 ID와 API 키를 확인합니다. 개인 계정은 본인확인, 사업자 계정은 사업자 인증이 필요합니다.
-2. 계정 ID와 API 키를 각각 `KOREAAITEL_ACCOUNT_ID`, `KOREAAITEL_API_KEY` 환경변수로 설정합니다. CI에서는 API 키를 Secret으로 전달합니다.
-3. [번호 발급 예제](https://github.com/koreaaitel/terraform-provider-koreaaitel/blob/main/examples/phone-number/main.tf)를 `main.tf`로 저장한 뒤 아래 두 명령을 실행합니다.
-
-```sh
-terraform init
-terraform apply
-```
+계정 준비부터 번호 한 개 또는 여러 개를 발급하고 결과를 확인하는 과정은 [시작하기](https://github.com/koreaaitel/terraform-provider-koreaaitel/blob/main/examples/README.md)를 참고하세요.
 
 ## 인증 설정
 
