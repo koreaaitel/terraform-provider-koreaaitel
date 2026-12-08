@@ -10,8 +10,7 @@ API 키를 Terraform 설정에서 전달하는 방법과 지원하는 키 종류
 
 ## 번호 발급
 
-[070 한 개 예제](phone-number/main.tf), [070 여러 개 예제](multiple-phone-numbers/main.tf), [대표번호 한 개 예제](representative-number/main.tf), [050·080 예제](safety-and-toll-free/main.tf) 중 원하는 예제를 새 디렉터리에 `main.tf`로 저장합니다.\
-예제와 호환되는 버전이 Terraform Registry에 게시되면 그 디렉터리에서 아래 명령을 실행합니다.
+[070 한 개 예제](phone-number/main.tf), [070 여러 개 예제](multiple-phone-numbers/main.tf), [대표번호 한 개 예제](representative-number/main.tf), [050·080 예제](safety-and-toll-free/main.tf) 중 원하는 예제를 새 디렉터리에 `main.tf`로 저장한 뒤 실행합니다.
 
 ```sh
 terraform init

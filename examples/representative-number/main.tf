@@ -1,7 +1,8 @@
 terraform {
   required_providers {
     koreaaitel = {
-      source = "koreaaitel/koreaaitel"
+      source  = "koreaaitel/koreaaitel"
+      version = "~> 0.2.0"
     }
   }
 }
