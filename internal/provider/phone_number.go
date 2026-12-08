@@ -157,8 +157,8 @@ func (*phoneNumberResource) UpgradeState(_ context.Context) map[int64]resource.S
 	return upgraders
 }
 
-func trimFriendlyName(value string) string {
-	// 공개 번호 API의 ECMAScript String.trim()과 같은 공백 범위를 사용한다.
+func trimAPIWhitespace(value string) string {
+	// 공개 API의 ECMAScript String.trim()과 같은 공백 범위를 사용한다.
 	return strings.TrimFunc(value, func(ch rune) bool {
 		return ch == '\uFEFF' || (ch != '\u0085' && unicode.IsSpace(ch))
 	})
@@ -182,7 +182,7 @@ func (*phoneNumberResource) ValidateConfig(ctx context.Context, req resource.Val
 	if name.IsNull() || name.IsUnknown() {
 		return
 	}
-	value := trimFriendlyName(name.ValueString())
+	value := trimAPIWhitespace(name.ValueString())
 	if utf8.RuneCountInString(value) > 50 || forbiddenFriendlyNameCharacters.MatchString(value) {
 		resp.Diagnostics.AddAttributeError(namePath, "번호 별칭이 올바르지 않습니다.", "별칭은 줄바꿈이나 제어문자 없이 최대 50자로 입력하세요.")
 	}
@@ -274,7 +274,7 @@ func (r *phoneNumberResource) finishIssuing(ctx context.Context, state *phoneNum
 		state.FriendlyName = types.StringValue(record.FriendlyName)
 		return
 	}
-	name := trimFriendlyName(state.FriendlyName.ValueString())
+	name := trimAPIWhitespace(state.FriendlyName.ValueString())
 	if name == record.FriendlyName {
 		return
 	}
@@ -360,7 +360,7 @@ func (r *phoneNumberResource) Read(ctx context.Context, req resource.ReadRequest
 	}
 	state.Routing = route.value()
 	state.readNumberOptions(current.phoneNumberOptions)
-	if state.FriendlyName.IsNull() || trimFriendlyName(state.FriendlyName.ValueString()) != current.FriendlyName {
+	if state.FriendlyName.IsNull() || trimAPIWhitespace(state.FriendlyName.ValueString()) != current.FriendlyName {
 		state.FriendlyName = types.StringValue(current.FriendlyName)
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -406,8 +406,8 @@ func (r *phoneNumberResource) Update(ctx context.Context, req resource.UpdateReq
 			state.Routing = plannedRouting
 		}
 		if !plannedName.IsNull() && !plannedName.IsUnknown() {
-			name := trimFriendlyName(plannedName.ValueString())
-			if name != trimFriendlyName(state.FriendlyName.ValueString()) {
+			name := trimAPIWhitespace(plannedName.ValueString())
+			if name != trimAPIWhitespace(state.FriendlyName.ValueString()) {
 				if err := r.client.updateFriendlyName(ctx, state.Number.ValueString(), name); err != nil {
 					resp.Diagnostics.AddError("번호 별칭을 수정하지 못했습니다.", err.Error())
 					return

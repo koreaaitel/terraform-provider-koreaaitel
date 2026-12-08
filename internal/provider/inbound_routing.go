@@ -89,6 +89,10 @@ func validateInboundRouting(ctx context.Context, req resource.ValidateConfigRequ
 	if target.IsUnknown() {
 		return
 	}
+	if target.IsNull() {
+		resp.Diagnostics.AddAttributeError(p.AtName("target"), "착신 대상을 확인할 수 없습니다.", "착신 대상이 생성되었는지 확인한 뒤 다시 적용하세요.")
+		return
+	}
 	value := target.ValueString()
 	if value == "" || value != strings.TrimSpace(value) {
 		resp.Diagnostics.AddAttributeError(p.AtName("target"), "착신 대상이 올바르지 않습니다.", "공백 없이 착신 대상을 입력하세요.")

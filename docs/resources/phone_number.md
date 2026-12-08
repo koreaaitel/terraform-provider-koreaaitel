@@ -1,11 +1,11 @@
 ---
 page_title: koreaaitel_phone_number 리소스
-description: 한국AI통신 번호 한 개를 발급하고 관리합니다.
+description: 한국AI통신 전화번호를 관리합니다.
 ---
 
 # koreaaitel_phone_number
 
-한국AI통신 번호 한 개를 발급하고 착신 대상과 통화 설정을 관리합니다.
+한국AI통신 전화번호를 관리합니다.
 
 ## 사용 예제
 

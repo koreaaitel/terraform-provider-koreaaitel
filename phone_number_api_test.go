@@ -60,7 +60,14 @@ type numberAPIFixture struct {
 
 func newNumberScenario(t *testing.T, pool ...string) (*numberAPIFixture, *terraformWorkspace) {
 	t.Helper()
-	fixture := &numberAPIFixture{
+	fixture := newNumberAPIFixture(pool...)
+	server := httptest.NewServer(http.HandlerFunc(fixture.serveHTTP))
+	t.Cleanup(server.Close)
+	return fixture, newTerraformHarness(t, server.URL).workspace(t)
+}
+
+func newNumberAPIFixture(pool ...string) *numberAPIFixture {
+	return &numberAPIFixture{
 		pool:           pool,
 		numbers:        make(map[string]string),
 		requests:       make(map[numberAPIRequest]int),
@@ -69,9 +76,6 @@ func newNumberScenario(t *testing.T, pool ...string) (*numberAPIFixture, *terraf
 		routing:        make(map[string]map[string]string),
 		options:        make(map[string]testNumberOptions),
 	}
-	server := httptest.NewServer(http.HandlerFunc(fixture.serveHTTP))
-	t.Cleanup(server.Close)
-	return fixture, newTerraformHarness(t, server.URL).workspace(t)
 }
 
 func (f *numberAPIFixture) setOptions(number string, options testNumberOptions) {

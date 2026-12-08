@@ -51,6 +51,8 @@ func (e *apiError) Error() string {
 			"활성화 후 terraform apply를 다시 실행하세요."
 	case "api_key_scope_denied":
 		return "이 API 키에는 요청한 작업의 권한이 없습니다. 콘솔에서 API 키 권한을 확인하세요."
+	case "agent_in_use":
+		return "이 에이전트에 연결된 번호가 있습니다. 해당 번호의 착신 대상을 먼저 변경하세요."
 	case "api_key_recording_settings_restricted":
 		return "발신번호 범위를 지정한 API 키로는 번호의 녹음 설정을 변경할 수 없습니다. 발신번호 범위를 지정하지 않은 API 키를 사용하세요."
 	case "access_denied":
@@ -167,7 +169,7 @@ func (c *client) allocateAutomaticNumber(ctx context.Context, numberType phoneNu
 		}
 		err = fmt.Errorf("API 응답에서 발급된 %s를 확인할 수 없습니다.", kind.label)
 	}
-	if isDefinitiveIssueRejection(err) || hasAPICode(err, http.StatusServiceUnavailable, "pool_empty") {
+	if isDefinitiveCreateRejection(err) || hasAPICode(err, http.StatusServiceUnavailable, "pool_empty") {
 		return phoneNumber{}, err
 	}
 	// 서버가 고르는 번호는 같은 번호를 지정해 재요청할 수 없다.
@@ -190,13 +192,13 @@ func (c *client) issueNumber(ctx context.Context, desired string) (phoneNumber, 
 			cause:        errors.New("API가 발급을 요청한 번호와 다른 결과를 보냈습니다. 콘솔에서 번호 발급 내역을 확인하세요."),
 		}
 	}
-	if isDefinitiveIssueRejection(err) {
+	if isDefinitiveCreateRejection(err) {
 		return phoneNumber{}, err
 	}
 	return phoneNumber{}, &unconfirmedIssue{pendingIssue: pendingIssue{Number: desired}, cause: err}
 }
 
-func isDefinitiveIssueRejection(err error) bool {
+func isDefinitiveCreateRejection(err error) bool {
 	var failure *apiError
 	return errors.As(err, &failure) && failure.status >= http.StatusBadRequest &&
 		failure.status < http.StatusInternalServerError && failure.status != http.StatusRequestTimeout
