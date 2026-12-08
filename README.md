@@ -12,6 +12,7 @@
 | 할 수 있는 일 | Terraform 리소스 | 예제 |
 | --- | --- | --- |
 | 070·대표번호·050·080 발급과 반납, 별칭·착신·통화 설정 | [`koreaaitel_phone_number`](docs/resources/phone_number.md) | [070 한 개](examples/phone-number/main.tf) · [070 여러 개](examples/multiple-phone-numbers/main.tf) · [대표번호 한 개](examples/representative-number/main.tf) · [050·080](examples/safety-and-toll-free/main.tf) |
+| 음성 에이전트 관리 | [`koreaaitel_agent`](docs/resources/agent.md) | [에이전트와 전화번호 연결](docs/resources/agent.md#사용-예제) |
 
 ## 개발 및 릴리스
 
