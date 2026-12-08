@@ -32,10 +32,49 @@ type apiError struct {
 }
 
 func (e *apiError) Error() string {
+	switch strings.ToLower(e.code) {
+	case "no_active_subscription", "no_subscription":
+		return "한국AI통신 계정에 활성 구독이 없습니다.\n" +
+			"아래 주소에서 체험을 시작하거나 요금제를 구독해 주세요.\n\n" +
+			"https://platform.koreaaitel.com/settings/billing\n\n" +
+			"활성화 후 terraform apply를 다시 실행하세요."
+	case "api_key_scope_denied":
+		return "이 API 키에는 요청한 작업의 권한이 없습니다. 콘솔에서 API 키 권한을 확인하세요."
+	case "access_denied":
+		return "이 계정의 전화번호 기능에 접근할 수 없습니다. 콘솔에서 계정 ID와 API 키가 같은 계정의 값인지, 키에 요청한 작업의 권한이 있는지 확인하세요."
+	case "identity_verification_required":
+		return "계정의 본인확인이 필요합니다. 한국AI통신 콘솔에서 본인확인을 완료하세요."
+	case "business_verification_required":
+		return "계정의 사업자 인증이 필요합니다. 한국AI통신 콘솔에서 사업자 인증을 완료하세요."
+	case "quota_exceeded":
+		return "계정의 번호 발급 한도에 도달했습니다. 한국AI통신 콘솔에서 제공 회선 수와 보유 번호를 확인하세요."
+	}
 	if e.code != "" {
 		return fmt.Sprintf("한국AI통신 API가 HTTP %d (%s)를 반환했습니다.", e.status, e.code)
 	}
+	if e.status == http.StatusForbidden {
+		return "한국AI통신 API가 요청을 거절했습니다(HTTP 403). 콘솔에서 계정 상태와 API 키 권한을 확인하세요."
+	}
 	return fmt.Sprintf("한국AI통신 API가 HTTP %d를 반환했습니다.", e.status)
+}
+
+func legacyAPIErrorCode(status int, rawMessage json.RawMessage) string {
+	var message string
+	if err := json.Unmarshal(rawMessage, &message); err != nil {
+		return ""
+	}
+	message = strings.TrimSuffix(strings.TrimSpace(message), ".")
+	switch {
+	case status == http.StatusForbidden && message == "활성 구독이 없습니다":
+		return "no_active_subscription"
+	case status == http.StatusForbidden && message == "접근 권한 없음":
+		return "access_denied"
+	case status == http.StatusForbidden && strings.HasPrefix(message, "본인확인을 마친 계정만 이용할 수 있습니다"):
+		return "identity_verification_required"
+	case status == http.StatusUnprocessableEntity && strings.HasPrefix(message, "Phone number quota exceeded ("):
+		return "quota_exceeded"
+	}
+	return ""
 }
 
 func hasAPICode(err error, status int, code string) bool {
@@ -158,12 +197,21 @@ func (c *client) apiRequest(ctx context.Context, method, path string, body io.Re
 
 	if resp.StatusCode != expectedStatus {
 		var failure struct {
-			Code string `json:"code"`
+			Code    string          `json:"code"`
+			Message json.RawMessage `json:"error"`
 		}
-		if err := decoder.Decode(&failure); err != nil || !errorCodePattern.MatchString(failure.Code) || strings.Contains(failure.Code, c.apiKey) {
-			failure.Code = ""
+		if err := decoder.Decode(&failure); err != nil {
+			return &apiError{status: resp.StatusCode}
 		}
-		return &apiError{status: resp.StatusCode, code: failure.Code}
+		code := failure.Code
+		if !errorCodePattern.MatchString(code) || strings.Contains(code, c.apiKey) {
+			code = ""
+		}
+		// 인증과 발급 과정의 기존 응답은 코드 없이 error 문자열만 보내기도 한다.
+		if code == "" {
+			code = legacyAPIErrorCode(resp.StatusCode, failure.Message)
+		}
+		return &apiError{status: resp.StatusCode, code: code}
 	}
 	if err := decoder.Decode(result); err != nil {
 		return errors.New("한국AI통신 API 응답을 읽을 수 없습니다.")

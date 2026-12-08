@@ -26,6 +26,8 @@ func TestPhoneNumbersUseThePublicAPI(t *testing.T) {
 	issued := map[string]bool{}
 	requests := map[string]int{}
 	staleCandidates := false
+	subscriptionActive := false
+	forbiddenMessage := ""
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -35,6 +37,11 @@ func TestPhoneNumbersUseThePublicAPI(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if forbiddenMessage != "" {
+			w.WriteHeader(http.StatusForbidden)
+			json.NewEncoder(w).Encode(map[string]string{"error": forbiddenMessage})
+			return
+		}
 		const numbersPath = "/v1/accounts/ACtest/numbers"
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == numbersPath+"/available":
@@ -51,6 +58,11 @@ func TestPhoneNumbersUseThePublicAPI(t *testing.T) {
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Number == "" || r.Header.Get("Idempotency-Key") != "" {
 				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if !subscriptionActive {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"error":"활성 구독이 없습니다"}`)
 				return
 			}
 			requests[body.Number]++
@@ -136,6 +148,32 @@ func TestPhoneNumbersUseThePublicAPI(t *testing.T) {
 		t.Helper()
 		return run(workdir, "apply", "-input=false", "-auto-approve", "-no-color")
 	}
+	for _, scenario := range []struct{ response, want string }{
+		{"본인확인을 마친 계정만 이용할 수 있습니다. 콘솔에서 휴대전화 본인확인을 완료해 주세요.", "계정의 본인확인이 필요합니다"},
+		{"접근 권한 없음", "계정 ID와 API 키가 같은 계정의 값인지"},
+		{"알 수 없는 내부 응답 test-key", "콘솔에서 계정 상태와 API 키 권한을 확인하세요"},
+	} {
+		mu.Lock()
+		forbiddenMessage = scenario.response
+		mu.Unlock()
+		out, err := apply(dir)
+		message := strings.Join(strings.Fields(out), " ")
+		if err == nil || !strings.Contains(message, scenario.want) || strings.Contains(out, "test-key") || strings.Contains(out, "/settings/billing") {
+			t.Fatalf("expected guidance for the denied candidate lookup: %v\n%s", err, out)
+		}
+	}
+	mu.Lock()
+	forbiddenMessage = ""
+	mu.Unlock()
+	out, err := apply(dir)
+	if err == nil || !strings.Contains(out, "활성 구독이 없습니다") || !strings.Contains(out, "https://platform.koreaaitel.com/settings/billing") {
+		t.Fatalf("expected Terraform to explain why the account cannot issue a number: %v\n%s", err, out)
+	}
+	t.Logf("구독이 없는 계정의 Terraform 출력\n%s", out)
+	mu.Lock()
+	subscriptionActive = true
+	mu.Unlock()
+
 	if out, err := apply(dir); err != nil || !strings.Contains(out, "070 번호 발급 확인 대기") {
 		t.Fatalf("expected a pending allocation after losing the success response: %v\n%s", err, out)
 	}
