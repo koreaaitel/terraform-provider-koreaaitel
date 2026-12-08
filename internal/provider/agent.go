@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"unicode/utf16"
 
@@ -20,8 +19,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
-
-var agentIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 const pendingAgentHelp = "한국AI통신 콘솔에서 생성 결과를 확인한 뒤 대기 상태를 정리하세요. 생성된 에이전트는 Terraform으로 가져오세요."
 
@@ -246,7 +243,7 @@ func (r *agentResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 		return
 	}
 	id := state.AgentID.ValueString()
-	if !agentIDPattern.MatchString(id) {
+	if !apiResourceIDPattern.MatchString(id) {
 		resp.Diagnostics.AddError("삭제할 에이전트를 확인할 수 없습니다.", pendingAgentHelp)
 		return
 	}
@@ -258,7 +255,7 @@ func (r *agentResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 
 func (r *agentResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	accountID, id, ok := strings.Cut(req.ID, "/")
-	if !ok || accountID != r.client.accountID || !agentIDPattern.MatchString(id) {
+	if !ok || accountID != r.client.accountID || !apiResourceIDPattern.MatchString(id) {
 		resp.Diagnostics.AddError("에이전트 가져오기 ID가 올바르지 않습니다.", "프로바이더에 설정한 계정의 <계정 ID>/<에이전트 ID>를 입력하세요.")
 		return
 	}
@@ -303,7 +300,7 @@ func agentPath(id string) string {
 func (c *client) requestAgent(ctx context.Context, method, id string, changes *agentSettings) (agentRecord, error) {
 	endpoint := "/agents"
 	if id != "" {
-		if !agentIDPattern.MatchString(id) {
+		if !apiResourceIDPattern.MatchString(id) {
 			return agentRecord{}, errors.New("에이전트 ID가 올바르지 않습니다.")
 		}
 		endpoint = agentPath(id)
@@ -320,7 +317,7 @@ func (c *client) requestAgent(ctx context.Context, method, id string, changes *a
 	if err := c.apiRequest(ctx, method, endpoint, body, &record); err != nil {
 		return agentRecord{}, err
 	}
-	if !agentIDPattern.MatchString(record.AgentID) || (id != "" && record.AgentID != id) ||
+	if !apiResourceIDPattern.MatchString(record.AgentID) || (id != "" && record.AgentID != id) ||
 		record.Name == nil || record.Instructions == nil || record.Greeting == nil {
 		return agentRecord{}, errors.New("API 응답에서 에이전트의 ID와 설정을 확인하지 못했습니다.")
 	}

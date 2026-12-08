@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "start": "closed",
+  "nodes": {
+    "closed": {
+      "type": "hangup",
+      "message": "영업시간은 평일 오전 9시부터 오후 6시까지입니다."
+    }
+  }
+}
