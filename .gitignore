@@ -1,0 +1,17 @@
+/bin/
+/dist/
+/terraform-provider-koreaaitel
+.env
+.env.*
+.terraform/
+.terraform.tfstate.lock.info
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+*.key
+*.pem
+*.gpg
+*.asc
+dev.tfrc
