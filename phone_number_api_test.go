@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +16,9 @@ const (
 	numberB = "07099990002"
 	numberC = "07099990003"
 
-	numbersPath = "/v1/accounts/" + testAccountID + "/numbers"
+	numbersPath           = "/v1/accounts/" + testAccountID + "/numbers"
+	representativePath    = "/v1/accounts/" + testAccountID + "/representative-numbers"
+	representativeRequest = "representative"
 )
 
 type numberAPIRequest struct {
@@ -31,12 +34,13 @@ type numberAPIResponse struct {
 }
 
 type numberAPIFixture struct {
-	mu         sync.Mutex
-	pool       []string
-	numbers    map[string]string
-	requests   map[numberAPIRequest]int
-	responses  map[numberAPIRequest][]numberAPIResponse
-	candidates []string
+	mu              sync.Mutex
+	pool            []string
+	numbers         map[string]string
+	requests        map[numberAPIRequest]int
+	responses       map[numberAPIRequest][]numberAPIResponse
+	candidates      []string
+	representatives []string
 }
 
 func newNumberScenario(t *testing.T, pool ...string) (*numberAPIFixture, *terraformWorkspace) {
@@ -63,6 +67,12 @@ func (f *numberAPIFixture) setCandidates(numbers ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.candidates = numbers
+}
+
+func (f *numberAPIFixture) setRepresentativePool(numbers ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.representatives = numbers
 }
 
 func (f *numberAPIFixture) setNumber(number, name string) {
@@ -114,7 +124,13 @@ func (f *numberAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	target := strings.TrimPrefix(req.URL.Path, numbersPath+"/")
-	if req.Method == http.MethodPost && req.URL.Path == numbersPath {
+	if req.Method == http.MethodPost && req.URL.Path == representativePath {
+		if req.ContentLength != 0 || req.Header.Get("Idempotency-Key") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		target = representativeRequest
+	} else if req.Method == http.MethodPost && req.URL.Path == numbersPath {
 		var body struct {
 			Number string `json:"number"`
 		}
@@ -160,6 +176,20 @@ func (f *numberAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if request == (numberAPIRequest{http.MethodPost, representativeRequest}) {
+		for _, number := range f.representatives {
+			if _, issued := f.numbers[number]; !issued {
+				target = number
+				break
+			}
+		}
+		if target == representativeRequest {
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"error":"대표번호 풀이 비어있습니다"}`)
+			return
+		}
+	}
+
 	alias, issued := f.numbers[target]
 	if req.Method == http.MethodPost {
 		if issued {
@@ -201,5 +231,9 @@ func (f *numberAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	if alias != "" {
 		name = &alias
 	}
-	json.NewEncoder(w).Encode(map[string]any{"number": target, "friendlyName": name})
+	numberType := "did"
+	if slices.Contains(f.representatives, target) {
+		numberType = "representative"
+	}
+	json.NewEncoder(w).Encode(map[string]any{"number": target, "friendlyName": name, "numberType": numberType})
 }

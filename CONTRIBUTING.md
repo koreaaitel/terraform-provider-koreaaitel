@@ -14,7 +14,7 @@ go build -o bin/terraform-provider-koreaaitel .
 모의 API 테스트는 계정이나 API 키 설정 없이 실행할 수 있습니다.
 
 ```sh
-go test -count=1 -run '^TestPhoneNumber' -v .
+go test -count=1 -run '^Test(PhoneNumber|RepresentativeNumber)' -v .
 ```
 
 번호 추가, 별칭 수정, 번호 반납을 한 번에 계획하는 조합만 확인할 수도 있습니다.

@@ -25,6 +25,7 @@ type client struct {
 type phoneNumber struct {
 	Number       string `json:"number"`
 	FriendlyName string `json:"friendlyName,omitempty"`
+	NumberType   string `json:"numberType,omitempty"`
 }
 
 type apiError struct {
@@ -47,6 +48,10 @@ func (e *apiError) Error() string {
 		return "계정의 본인확인이 필요합니다. 한국AI통신 콘솔에서 본인확인을 완료하세요."
 	case "business_verification_required":
 		return "계정의 사업자 인증이 필요합니다. 한국AI통신 콘솔에서 사업자 인증을 완료하세요."
+	case "representative_number_plan_required":
+		return "이 계정에서 현재 대표번호를 발급할 수 없습니다. 콘솔에서 이용 중인 요금제와 예약된 변경 사항을 확인하세요."
+	case "representative_number_pool_empty":
+		return "발급 가능한 대표번호가 없습니다. 잠시 후 다시 실행하세요."
 	case "quota_exceeded":
 		return "계정의 번호 발급 한도에 도달했습니다. 한국AI통신 콘솔에서 제공 회선 수와 보유 번호를 확인하세요."
 	}
@@ -74,6 +79,12 @@ func legacyAPIErrorCode(status int, rawMessage json.RawMessage) string {
 		return "access_denied"
 	case status == http.StatusForbidden && strings.HasPrefix(message, "본인확인을 마친 계정만 이용할 수 있습니다"):
 		return "identity_verification_required"
+	case status == http.StatusPaymentRequired && strings.HasPrefix(message, "대표번호 부가서비스가 활성화되어 있지 않습니다"):
+		return "representative_number_plan_required"
+	case status == http.StatusConflict && message == "대표번호 풀이 비어있습니다":
+		return "representative_number_pool_empty"
+	case status == http.StatusConflict && strings.Contains(message, "법인 인증 정보가 없습니다"):
+		return "business_verification_required"
 	case status == http.StatusUnprocessableEntity && strings.HasPrefix(message, "Phone number quota exceeded ("):
 		return "quota_exceeded"
 	}
@@ -124,6 +135,22 @@ func (c *client) allocateNumber(ctx context.Context) (phoneNumber, error) {
 	return phoneNumber{}, errors.New("발급 가능한 070 번호가 없습니다. 잠시 후 다시 실행하세요.")
 }
 
+func (c *client) allocateRepresentativeNumber(ctx context.Context) (phoneNumber, error) {
+	var number phoneNumber
+	err := c.apiRequest(ctx, http.MethodPost, "/representative-numbers", nil, &number)
+	if err == nil && number.NumberType == "representative" && representativeNumberPattern.MatchString(number.Number) {
+		return number, nil
+	}
+	if err == nil {
+		err = errors.New("API 응답에서 발급된 대표번호를 확인할 수 없습니다.")
+	}
+	if isDefinitiveIssueRejection(err) {
+		return phoneNumber{}, err
+	}
+	// 대표번호는 서버가 고르므로 같은 번호를 지정해 재요청할 수 없다.
+	return phoneNumber{}, &unconfirmedIssue{pendingIssue: pendingIssue{VerifyOnly: true}, cause: err}
+}
+
 func (c *client) issueNumber(ctx context.Context, desired string) (phoneNumber, error) {
 	payload, err := json.Marshal(phoneNumber{Number: desired})
 	if err != nil {
@@ -140,12 +167,16 @@ func (c *client) issueNumber(ctx context.Context, desired string) (phoneNumber, 
 			cause:        errors.New("API가 발급을 요청한 번호와 다른 결과를 보냈습니다. 콘솔에서 번호 발급 내역을 확인하세요."),
 		}
 	}
-	var failure *apiError
-	if errors.As(err, &failure) && failure.status >= http.StatusBadRequest &&
-		failure.status < http.StatusInternalServerError && failure.status != http.StatusRequestTimeout {
+	if isDefinitiveIssueRejection(err) {
 		return phoneNumber{}, err
 	}
 	return phoneNumber{}, &unconfirmedIssue{pendingIssue: pendingIssue{Number: desired}, cause: err}
+}
+
+func isDefinitiveIssueRejection(err error) bool {
+	var failure *apiError
+	return errors.As(err, &failure) && failure.status >= http.StatusBadRequest &&
+		failure.status < http.StatusInternalServerError && failure.status != http.StatusRequestTimeout
 }
 
 func (c *client) retryNumber(ctx context.Context, pending pendingIssue) (phoneNumber, error) {
