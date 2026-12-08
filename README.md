@@ -1,16 +1,17 @@
 # 한국AI통신 Terraform 프로바이더
 
-Terraform으로 한국AI통신 리소스를 선언하고 관리할 수 있습니다.
+한국AI통신 서비스를 Terraform으로 관리할 수 있습니다.
 
 ## 시작하기
 
-프로바이더 소스 주소는 `koreaaitel/koreaaitel`입니다. 계정 준비, API 키 설정, 설치 및 실행 방법은 [시작하기](examples/README.md)를 참고하세요.
+프로바이더 소스 주소는 `koreaaitel/koreaaitel`입니다.\
+계정 준비, API 키 설정, 설치 및 실행 방법은 [시작하기](examples/README.md)를 참고하세요.
 
 ## 지원 리소스
 
-| 리소스 | 기능 | Terraform 예제 |
+| 할 수 있는 일 | Terraform 리소스 | 예제 |
 | --- | --- | --- |
-| [`koreaaitel_phone_number`](docs/resources/phone_number.md) | 070 번호 발급·조회 및 기존 번호 가져오기 | [단일 번호](examples/phone-number/main.tf) · [여러 번호](examples/multiple-phone-numbers/main.tf) |
+| 070 번호 발급·조회 및 기존 번호 가져오기 | [`koreaaitel_phone_number`](docs/resources/phone_number.md) | [번호 한 개](examples/phone-number/main.tf) · [번호 여러 개](examples/multiple-phone-numbers/main.tf) |
 
 ## 개발 및 릴리스
 

@@ -5,7 +5,8 @@ description: 070 번호 한 개를 발급하고 조회합니다.
 
 # koreaaitel_phone_number
 
-리소스마다 070 번호 한 개가 배정됩니다. 원하는 발급 건수를 리소스 개수로 정하세요.
+리소스마다 070 번호 한 개가 배정됩니다.\
+필요한 번호 개수만큼 리소스를 선언하세요.
 
 ```hcl
 resource "koreaaitel_phone_number" "main" {}
@@ -23,7 +24,8 @@ output "phone_numbers" {
 }
 ```
 
-이름별로 번호 한 개씩 총 세 개를 발급합니다. 계정의 번호 발급 한도가 적용됩니다.
+이름별로 번호 한 개씩 총 세 개를 발급합니다.\
+계정의 번호 발급 한도가 적용됩니다.
 
 ## 출력 속성
 
@@ -32,11 +34,17 @@ output "phone_numbers" {
 
 ## 발급 확인 대기
 
-프로바이더는 [공개 API](https://koreaaitel.com/docs/phone-numbers#번호-고르기)에서 후보 번호를 조회한 뒤 그 번호를 지정해 발급합니다. 발급 전에 다른 사용자가 후보를 받으면 다음 후보를 시도합니다.
+프로바이더는 [공개 API](https://koreaaitel.com/docs/phone-numbers#번호-고르기)에서 후보 번호를 조회한 뒤 그 번호를 지정해 발급합니다.\
+발급 전에 다른 사용자가 후보를 받으면 다음 후보를 시도합니다.
 
-발급 응답을 잃으면 선택했던 후보를 Terraform state에 저장합니다. 발급 확인 대기 중에는 `number`가 비어 있습니다. 같은 state에서 다시 `terraform apply`를 실행하면 그 후보만 확인합니다.
+발급 응답을 받지 못하면 선택한 후보를 Terraform 상태에 저장합니다.\
+발급 확인 대기 중에는 `number`가 비어 있습니다.\
+같은 상태에서 `terraform apply`를 다시 실행하면 저장한 후보만 확인합니다.
 
-후보가 이미 계정에 표시되거나 발급 결과가 요청한 번호와 다르면 콘솔에서 이번 요청으로 발급된 번호를 확인하세요. 확인한 번호를 연결하려면 해당 리소스의 대기 상태를 `terraform state rm`으로 제거한 뒤 `terraform import`를 실행합니다. 프로세스가 강제 종료돼 state를 저장하지 못한 경우에도 콘솔에서 최근 발급 내역을 먼저 확인하세요.
+후보가 이미 계정에 표시되거나 발급 결과가 요청한 번호와 다르면 콘솔에서 이번 요청으로 발급된 번호를 확인하세요.\
+확인한 번호를 연결하려면 해당 리소스의 대기 상태를 `terraform state rm`으로 제거한 뒤 `terraform import`를 실행합니다.
+
+프로세스가 강제 종료돼 상태를 저장하지 못한 경우에도 콘솔에서 최근 발급 내역을 먼저 확인하세요.
 
 ## 기존 번호 가져오기
 
@@ -46,7 +54,8 @@ output "phone_numbers" {
 terraform import koreaaitel_phone_number.main ACxxxxxxxx/07000000000
 ```
 
-여러 번호를 발급하는 구성에서는 각 번호의 Terraform 주소를 사용합니다. 예시에서 영업 회선의 주소는 `koreaaitel_phone_number.lines["sales"]`입니다.
+여러 번호를 발급하는 구성에서는 각 번호의 Terraform 주소를 사용합니다.\
+위 예제에서 영업 회선의 주소는 `koreaaitel_phone_number.lines["sales"]`입니다.
 
 ## 관리 해제와 반납
 
