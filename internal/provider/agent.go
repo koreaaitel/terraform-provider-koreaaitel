@@ -1,0 +1,308 @@
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"unicode/utf16"
+
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+)
+
+var agentIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+const pendingAgentHelp = "한국AI통신 콘솔에서 생성 결과를 확인한 뒤 대기 상태를 정리하세요. 생성된 에이전트는 Terraform으로 가져오세요."
+
+type agentResource struct {
+	client *client
+}
+
+type agentModel struct {
+	AccountID    types.String `tfsdk:"account_id"`
+	AgentID      types.String `tfsdk:"agent_id"`
+	Name         types.String `tfsdk:"name"`
+	Instructions types.String `tfsdk:"instructions"`
+	Greeting     types.Bool   `tfsdk:"greeting"`
+}
+
+type agentSettings struct {
+	Name         *string `json:"name,omitempty"`
+	Instructions *string `json:"instructions,omitempty"`
+	Greeting     *bool   `json:"greeting,omitempty"`
+}
+
+type agentRecord struct {
+	AgentID string `json:"agentId"`
+	agentSettings
+}
+
+func (*agentResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_agent"
+}
+
+func (*agentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "한국AI통신 음성 에이전트를 관리합니다.",
+		Attributes: map[string]schema.Attribute{
+			"account_id": schema.StringAttribute{
+				Computed:      true,
+				Description:   "에이전트를 보유한 계정 ID입니다.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"agent_id": schema.StringAttribute{
+				Computed:      true,
+				Description:   "에이전트 ID입니다. 번호의 착신 대상으로 지정할 수 있습니다.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"name": schema.StringAttribute{
+				Required:    true,
+				Description: "에이전트 이름입니다. 최대 80자입니다.",
+			},
+			"instructions": schema.StringAttribute{
+				Optional:      true,
+				Computed:      true,
+				Description:   "에이전트 지침입니다. 최대 16,000자입니다.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"greeting": schema.BoolAttribute{
+				Optional:      true,
+				Computed:      true,
+				Description:   "통화가 연결되면 에이전트가 먼저 인사할지 지정합니다.",
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
+		},
+	}
+}
+
+func (r *agentResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	if req.ProviderData == nil {
+		return
+	}
+	var ok bool
+	r.client, ok = req.ProviderData.(*client)
+	if !ok {
+		resp.Diagnostics.AddError("프로바이더 설정 오류", "한국AI통신 API 클라이언트를 초기화할 수 없습니다.")
+	}
+}
+
+func (*agentResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config agentModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !config.Name.IsUnknown() {
+		name := trimAPIWhitespace(config.Name.ValueString())
+		if name == "" || len(utf16.Encode([]rune(name))) > 80 {
+			resp.Diagnostics.AddAttributeError(path.Root("name"), "에이전트 이름이 올바르지 않습니다.", "이름은 앞뒤 공백을 제외하고 1~80자로 입력하세요.")
+		}
+	}
+	if !config.Instructions.IsUnknown() && len(utf16.Encode([]rune(config.Instructions.ValueString()))) > 16000 {
+		resp.Diagnostics.AddAttributeError(path.Root("instructions"), "에이전트 지침이 너무 깁니다.", "지침은 최대 16,000자로 입력하세요.")
+	}
+}
+
+func (*agentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() {
+		return
+	}
+	var id types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("agent_id"), &id)...)
+	if !resp.Diagnostics.HasError() && id.IsNull() {
+		resp.Diagnostics.AddError("에이전트 생성 결과를 확인해야 합니다.", pendingAgentHelp)
+	}
+}
+
+func (r *agentResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan agentModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	plan.AccountID = types.StringValue(r.client.accountID)
+	changes := plan.changesFrom(agentModel{})
+	record, err := r.client.requestAgent(ctx, http.MethodPost, "", &changes)
+	if isDefinitiveCreateRejection(err) {
+		resp.Diagnostics.AddError("에이전트를 생성하지 못했습니다.", err.Error())
+		return
+	}
+	if err == nil {
+		plan.readAgent(record)
+	} else {
+		// 서버가 생성했을 수 있으므로 ID 없이 상태를 남겨 다음 적용에서 중복 생성을 막는다.
+		plan.AgentID = types.StringNull()
+		if plan.Instructions.IsUnknown() {
+			plan.Instructions = types.StringNull()
+		}
+		if plan.Greeting.IsUnknown() {
+			plan.Greeting = types.BoolNull()
+		}
+		resp.Diagnostics.AddWarning("에이전트 생성 확인 대기", pendingAgentHelp+"\n\n"+err.Error())
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+func (r *agentResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state agentModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if state.AccountID.ValueString() != r.client.accountID {
+		resp.Diagnostics.AddError("한국AI통신 계정이 변경되었습니다.", "이 에이전트를 보유한 계정 ID로 프로바이더를 설정하세요.")
+		return
+	}
+	if state.AgentID.IsNull() {
+		return
+	}
+	record, err := r.client.requestAgent(ctx, http.MethodGet, state.AgentID.ValueString(), nil)
+	if hasAPICode(err, http.StatusNotFound, "AGENT_NOT_FOUND") {
+		resp.State.RemoveResource(ctx)
+		return
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("에이전트를 조회하지 못했습니다.", err.Error())
+		return
+	}
+	state.readAgent(record)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+func (r *agentResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var state, plan agentModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if state.AccountID.ValueString() != r.client.accountID {
+		resp.Diagnostics.AddError("한국AI통신 계정이 변경되었습니다.", "이 에이전트를 보유한 계정 ID로 프로바이더를 설정하세요.")
+		return
+	}
+	if state.AgentID.IsNull() {
+		resp.Diagnostics.AddError("에이전트 생성 결과를 확인해야 합니다.", pendingAgentHelp)
+		return
+	}
+	changes := plan.changesFrom(state)
+	if (changes != agentSettings{}) {
+		if _, err := r.client.requestAgent(ctx, http.MethodPatch, state.AgentID.ValueString(), &changes); err != nil {
+			resp.Diagnostics.AddError("에이전트를 수정하지 못했습니다.", err.Error())
+			return
+		}
+	}
+	if plan.Instructions.IsUnknown() {
+		plan.Instructions = state.Instructions
+	}
+	if plan.Greeting.IsUnknown() {
+		plan.Greeting = state.Greeting
+	}
+	plan.AgentID = state.AgentID
+	plan.AccountID = state.AccountID
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+func (r *agentResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state agentModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if state.AccountID.ValueString() != r.client.accountID {
+		resp.Diagnostics.AddError("한국AI통신 계정이 변경되었습니다.", "이 에이전트를 보유한 계정 ID로 프로바이더를 설정하세요.")
+		return
+	}
+	id := state.AgentID.ValueString()
+	if !agentIDPattern.MatchString(id) {
+		resp.Diagnostics.AddError("삭제할 에이전트를 확인할 수 없습니다.", pendingAgentHelp)
+		return
+	}
+	err := r.client.apiRequest(ctx, http.MethodDelete, agentPath(id), nil, nil)
+	if err != nil && !hasAPICode(err, http.StatusNotFound, "AGENT_NOT_FOUND") {
+		resp.Diagnostics.AddError("에이전트를 삭제하지 못했습니다.", err.Error())
+	}
+}
+
+func (r *agentResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	accountID, id, ok := strings.Cut(req.ID, "/")
+	if !ok || accountID != r.client.accountID || !agentIDPattern.MatchString(id) {
+		resp.Diagnostics.AddError("에이전트 가져오기 ID가 올바르지 않습니다.", "프로바이더에 설정한 계정의 <계정 ID>/<에이전트 ID>를 입력하세요.")
+		return
+	}
+	record, err := r.client.requestAgent(ctx, http.MethodGet, id, nil)
+	if err != nil {
+		resp.Diagnostics.AddError("에이전트를 가져오지 못했습니다.", err.Error())
+		return
+	}
+	state := agentModel{AccountID: types.StringValue(accountID)}
+	state.readAgent(record)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+func (m *agentModel) readAgent(record agentRecord) {
+	m.AgentID = types.StringValue(record.AgentID)
+	if trimAPIWhitespace(m.Name.ValueString()) != *record.Name {
+		m.Name = types.StringValue(*record.Name)
+	}
+	m.Instructions = types.StringPointerValue(record.Instructions)
+	m.Greeting = types.BoolPointerValue(record.Greeting)
+}
+
+func (m agentModel) changesFrom(previous agentModel) agentSettings {
+	var changes agentSettings
+	if name := trimAPIWhitespace(m.Name.ValueString()); name != trimAPIWhitespace(previous.Name.ValueString()) {
+		changes.Name = &name
+	}
+	if !m.Instructions.IsUnknown() && !m.Instructions.Equal(previous.Instructions) {
+		changes.Instructions = m.Instructions.ValueStringPointer()
+	}
+	changes.Greeting = changedBool(m.Greeting, previous.Greeting)
+	return changes
+}
+
+func agentPath(id string) string {
+	return "/agents/" + url.PathEscape(id)
+}
+
+func (c *client) requestAgent(ctx context.Context, method, id string, changes *agentSettings) (agentRecord, error) {
+	endpoint := "/agents"
+	if id != "" {
+		if !agentIDPattern.MatchString(id) {
+			return agentRecord{}, errors.New("에이전트 ID가 올바르지 않습니다.")
+		}
+		endpoint = agentPath(id)
+	}
+	var body io.Reader
+	if changes != nil {
+		payload, err := json.Marshal(changes)
+		if err != nil {
+			return agentRecord{}, err
+		}
+		body = bytes.NewReader(payload)
+	}
+	var record agentRecord
+	if err := c.apiRequest(ctx, method, endpoint, body, &record); err != nil {
+		return agentRecord{}, err
+	}
+	if !agentIDPattern.MatchString(record.AgentID) || (id != "" && record.AgentID != id) ||
+		record.Name == nil || record.Instructions == nil || record.Greeting == nil {
+		return agentRecord{}, errors.New("API 응답에서 에이전트의 ID와 설정을 확인하지 못했습니다.")
+	}
+	if changes != nil && ((changes.Name != nil && *changes.Name != *record.Name) ||
+		(changes.Instructions != nil && *changes.Instructions != *record.Instructions) ||
+		!matchesBoolOption(changes.Greeting, record.Greeting)) {
+		return agentRecord{}, errors.New("API 응답의 에이전트 설정이 요청과 다릅니다.")
+	}
+	return record, nil
+}

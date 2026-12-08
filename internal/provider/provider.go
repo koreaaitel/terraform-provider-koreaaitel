@@ -37,7 +37,7 @@ func (p *koreaaitelProvider) Metadata(_ context.Context, _ provider.MetadataRequ
 
 func (p *koreaaitelProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "한국AI통신 계정의 전화번호를 관리합니다.",
+		Description: "한국AI통신 계정의 전화번호와 에이전트를 관리합니다.",
 		Attributes: map[string]schema.Attribute{
 			"account_id": schema.StringAttribute{
 				Optional:    true,
@@ -96,7 +96,10 @@ func configValue(value types.String, environment string) string {
 }
 
 func (*koreaaitelProvider) Resources(_ context.Context) []func() resource.Resource {
-	return []func() resource.Resource{func() resource.Resource { return &phoneNumberResource{} }}
+	return []func() resource.Resource{
+		func() resource.Resource { return &phoneNumberResource{} },
+		func() resource.Resource { return &agentResource{} },
+	}
 }
 
 func (*koreaaitelProvider) DataSources(_ context.Context) []func() datasource.DataSource {
