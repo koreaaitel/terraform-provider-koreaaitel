@@ -23,7 +23,18 @@ type client struct {
 }
 
 type phoneNumber struct {
-	Number string `json:"number"`
+	phoneNumberOptions
+	Number          string   `json:"number"`
+	FriendlyName    string   `json:"friendlyName,omitempty"`
+	NumberType      string   `json:"numberType,omitempty"`
+	RoutingType     string   `json:"routingType,omitempty"`
+	AgentID         string   `json:"agentId,omitempty"`
+	CallFlowID      string   `json:"callFlowId,omitempty"`
+	ForwardTo       string   `json:"forwardTo,omitempty"`
+	ForwardTargets  []string `json:"forwardTargets,omitempty"`
+	SIPEndpointID   string   `json:"sipEndpointId,omitempty"`
+	SIPCredentialID string   `json:"sipCredentialId,omitempty"`
+	WebhookURL      string   `json:"webhookUrl,omitempty"`
 }
 
 type apiError struct {
@@ -40,13 +51,23 @@ func (e *apiError) Error() string {
 			"활성화 후 terraform apply를 다시 실행하세요."
 	case "api_key_scope_denied":
 		return "이 API 키에는 요청한 작업의 권한이 없습니다. 콘솔에서 API 키 권한을 확인하세요."
+	case "api_key_recording_settings_restricted":
+		return "발신번호 범위를 지정한 API 키로는 번호의 녹음 설정을 변경할 수 없습니다. 발신번호 범위를 지정하지 않은 API 키를 사용하세요."
 	case "access_denied":
 		return "이 계정의 전화번호 기능에 접근할 수 없습니다. 콘솔에서 계정 ID와 API 키가 같은 계정의 값인지, 키에 요청한 작업의 권한이 있는지 확인하세요."
 	case "identity_verification_required":
 		return "계정의 본인확인이 필요합니다. 한국AI통신 콘솔에서 본인확인을 완료하세요."
 	case "business_verification_required":
 		return "계정의 사업자 인증이 필요합니다. 한국AI통신 콘솔에서 사업자 인증을 완료하세요."
-	case "quota_exceeded":
+	case "representative_number_plan_required":
+		return "이 계정에서 현재 대표번호를 발급할 수 없습니다. 콘솔에서 이용 중인 요금제와 예약된 변경 사항을 확인하세요."
+	case "representative_number_pool_empty":
+		return "발급 가능한 대표번호가 없습니다. 잠시 후 다시 실행하세요."
+	case "plan_not_supported":
+		return "현재 요금제로는 요청한 번호를 발급할 수 없습니다. 콘솔에서 요금제를 확인하세요."
+	case "pool_empty":
+		return "발급 가능한 번호가 없습니다. 잠시 후 다시 실행하세요."
+	case "quota_exceeded", "limit_reached":
 		return "계정의 번호 발급 한도에 도달했습니다. 한국AI통신 콘솔에서 제공 회선 수와 보유 번호를 확인하세요."
 	}
 	if e.code != "" {
@@ -65,12 +86,20 @@ func legacyAPIErrorCode(status int, rawMessage json.RawMessage) string {
 	}
 	message = strings.TrimSuffix(strings.TrimSpace(message), ".")
 	switch {
+	case status == http.StatusNotFound && message == "번호를 찾을 수 없습니다":
+		return "number_not_found"
 	case status == http.StatusForbidden && message == "활성 구독이 없습니다":
 		return "no_active_subscription"
 	case status == http.StatusForbidden && message == "접근 권한 없음":
 		return "access_denied"
 	case status == http.StatusForbidden && strings.HasPrefix(message, "본인확인을 마친 계정만 이용할 수 있습니다"):
 		return "identity_verification_required"
+	case status == http.StatusPaymentRequired && strings.HasPrefix(message, "대표번호 부가서비스가 활성화되어 있지 않습니다"):
+		return "representative_number_plan_required"
+	case status == http.StatusConflict && message == "대표번호 풀이 비어있습니다":
+		return "representative_number_pool_empty"
+	case status == http.StatusConflict && strings.Contains(message, "법인 인증 정보가 없습니다"):
+		return "business_verification_required"
 	case status == http.StatusUnprocessableEntity && strings.HasPrefix(message, "Phone number quota exceeded ("):
 		return "quota_exceeded"
 	}
@@ -121,6 +150,30 @@ func (c *client) allocateNumber(ctx context.Context) (phoneNumber, error) {
 	return phoneNumber{}, errors.New("발급 가능한 070 번호가 없습니다. 잠시 후 다시 실행하세요.")
 }
 
+func (c *client) allocateAutomaticNumber(ctx context.Context, numberType phoneNumberType) (phoneNumber, error) {
+	kind := phoneNumberKinds[numberType]
+	var body io.Reader
+	if numberType == safetyNumber {
+		body = strings.NewReader("{}")
+	}
+	var number phoneNumber
+	err := c.apiRequest(ctx, http.MethodPost, kind.issuePath, body, &number)
+	if err == nil {
+		// 050·080 전용 발급 응답은 numberType을 돌려주지 않는다.
+		typeMatches := strings.EqualFold(number.NumberType, kind.apiType) ||
+			(numberType != representativeNumber && number.NumberType == "")
+		if typeMatches && numberType.matches(number.Number) {
+			return number, nil
+		}
+		err = fmt.Errorf("API 응답에서 발급된 %s를 확인할 수 없습니다.", kind.label)
+	}
+	if isDefinitiveIssueRejection(err) || hasAPICode(err, http.StatusServiceUnavailable, "pool_empty") {
+		return phoneNumber{}, err
+	}
+	// 서버가 고르는 번호는 같은 번호를 지정해 재요청할 수 없다.
+	return phoneNumber{}, &unconfirmedIssue{pendingIssue: pendingIssue{VerifyOnly: true}, cause: err}
+}
+
 func (c *client) issueNumber(ctx context.Context, desired string) (phoneNumber, error) {
 	payload, err := json.Marshal(phoneNumber{Number: desired})
 	if err != nil {
@@ -137,19 +190,23 @@ func (c *client) issueNumber(ctx context.Context, desired string) (phoneNumber, 
 			cause:        errors.New("API가 발급을 요청한 번호와 다른 결과를 보냈습니다. 콘솔에서 번호 발급 내역을 확인하세요."),
 		}
 	}
-	var failure *apiError
-	if errors.As(err, &failure) && failure.status >= http.StatusBadRequest &&
-		failure.status < http.StatusInternalServerError && failure.status != http.StatusRequestTimeout {
+	if isDefinitiveIssueRejection(err) {
 		return phoneNumber{}, err
 	}
 	return phoneNumber{}, &unconfirmedIssue{pendingIssue: pendingIssue{Number: desired}, cause: err}
+}
+
+func isDefinitiveIssueRejection(err error) bool {
+	var failure *apiError
+	return errors.As(err, &failure) && failure.status >= http.StatusBadRequest &&
+		failure.status < http.StatusInternalServerError && failure.status != http.StatusRequestTimeout
 }
 
 func (c *client) retryNumber(ctx context.Context, pending pendingIssue) (phoneNumber, error) {
 	if pending.VerifyOnly {
 		return phoneNumber{}, errors.New("발급 응답이 요청과 일치하지 않았습니다. 콘솔에서 확인한 번호를 가져오세요.")
 	}
-	err := c.checkNumber(ctx, pending.Number)
+	_, err := c.getNumber(ctx, pending.Number)
 	if err == nil {
 		return phoneNumber{}, fmt.Errorf("%s 번호가 이미 이 계정에 있습니다. 콘솔에서 이번 요청으로 발급된 번호인지 확인한 뒤 가져오세요.", pending.Number)
 	}
@@ -160,22 +217,50 @@ func (c *client) retryNumber(ctx context.Context, pending pendingIssue) (phoneNu
 	return c.issueNumber(ctx, pending.Number)
 }
 
-func (c *client) checkNumber(ctx context.Context, number string) error {
+func (c *client) getNumber(ctx context.Context, number string) (phoneNumber, error) {
 	var record phoneNumber
 	err := c.apiRequest(ctx, http.MethodGet, "/numbers/"+url.PathEscape(number), nil, &record)
 	if err != nil {
-		return err
+		return phoneNumber{}, err
 	}
 	if record.Number != number {
-		return errors.New("API 응답의 번호가 조회한 번호와 다릅니다.")
+		return phoneNumber{}, errors.New("API 응답의 번호가 조회한 번호와 다릅니다.")
+	}
+	return record, nil
+}
+
+func (c *client) updateFriendlyName(ctx context.Context, number, friendlyName string) error {
+	payload, err := json.Marshal(struct {
+		FriendlyName string `json:"friendlyName"`
+	}{FriendlyName: friendlyName})
+	if err != nil {
+		return errors.New("번호 별칭 수정 요청을 만들 수 없습니다.")
+	}
+	var updated phoneNumber
+	if err := c.apiRequest(ctx, http.MethodPut, "/numbers/"+url.PathEscape(number), bytes.NewReader(payload), &updated); err != nil {
+		return err
+	}
+	if updated.Number != number || updated.FriendlyName != friendlyName {
+		return errors.New("API 응답에서 요청한 번호와 별칭을 확인할 수 없습니다.")
 	}
 	return nil
 }
 
+func (c *client) releaseNumber(ctx context.Context, number string) error {
+	err := c.apiRequest(ctx, http.MethodDelete, "/numbers/"+url.PathEscape(number), nil, nil)
+	if hasAPICode(err, http.StatusNotFound, "number_not_found") {
+		return nil
+	}
+	return err
+}
+
 func (c *client) apiRequest(ctx context.Context, method, path string, body io.Reader, result any) error {
 	expectedStatus := http.StatusOK
-	if method == http.MethodPost {
+	switch method {
+	case http.MethodPost:
 		expectedStatus = http.StatusCreated
+	case http.MethodDelete:
+		expectedStatus = http.StatusNoContent
 	}
 	endpoint := c.baseURL + "/v1/accounts/" + url.PathEscape(c.accountID) + path
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
@@ -212,6 +297,9 @@ func (c *client) apiRequest(ctx context.Context, method, path string, body io.Re
 			code = legacyAPIErrorCode(resp.StatusCode, failure.Message)
 		}
 		return &apiError{status: resp.StatusCode, code: code}
+	}
+	if expectedStatus == http.StatusNoContent {
+		return nil
 	}
 	if err := decoder.Decode(result); err != nil {
 		return errors.New("한국AI통신 API 응답을 읽을 수 없습니다.")

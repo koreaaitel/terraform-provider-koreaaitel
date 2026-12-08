@@ -37,7 +37,7 @@ func (p *koreaaitelProvider) Metadata(_ context.Context, _ provider.MetadataRequ
 
 func (p *koreaaitelProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "한국AI통신 계정에서 070 번호를 발급하고 조회합니다.",
+		Description: "한국AI통신 계정의 전화번호를 관리합니다.",
 		Attributes: map[string]schema.Attribute{
 			"account_id": schema.StringAttribute{
 				Optional:    true,

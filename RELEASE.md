@@ -1,6 +1,8 @@
 # Terraform 프로바이더 배포
 
-프로바이더가 사용하는 한국AI통신 공개 API는 `GET /v1/accounts/{accountId}/numbers/available`, `POST /v1/accounts/{accountId}/numbers`, `GET /v1/accounts/{accountId}/numbers/{number}`입니다.
+프로바이더는 `GET /v1/accounts/{accountId}/numbers/available`과 `POST /v1/accounts/{accountId}/numbers`로 070 번호를 조회하고 발급합니다.\
+대표번호·050·080은 각각 `/representative-numbers`, `/safety-numbers`, `/toll-free-numbers`에 발급을 요청합니다.\
+발급된 번호는 `GET`, `PUT`, `DELETE /v1/accounts/{accountId}/numbers/{number}`로 조회·수정·반납합니다.
 
 ## 1. 릴리스 전 검증
 
@@ -10,7 +12,7 @@ go vet ./...
 terraform fmt -check -recursive
 ```
 
-Terraform CLI 테스트는 단일·다중 번호 발급, 후보 충돌, 발급 응답 유실, 기존 번호 가져오기를 확인합니다.\
+Terraform CLI 테스트는 070·대표번호·050·080 발급, 후보 충돌, 발급 응답 유실, 기존 번호 가져오기, 별칭 수정, 반납을 확인합니다.\
 출시 전에는 운영 테스트 계정에서 발급·조회 권한과 배정된 번호를 확인합니다.
 
 ## 2. GitHub 릴리스

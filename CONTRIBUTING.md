@@ -10,12 +10,22 @@ go test ./...
 go build -o bin/terraform-provider-koreaaitel .
 ```
 
-모의 API로 구독 오류와 번호 발급 흐름을 확인하고 Terraform 출력을 보려면 아래 명령을 실행합니다.\
+모의 API로 번호 발급·조회·별칭 수정·반납을 검증하고 시나리오별 결과를 보려면 아래 명령을 실행합니다.\
 모의 API 테스트는 계정이나 API 키 설정 없이 실행할 수 있습니다.
 
 ```sh
-go test -count=1 -run '^TestPhoneNumbersUseThePublicAPI$' -v .
+go test -count=1 -run '^TestPhoneNumber' -v .
 ```
+
+번호 추가, 별칭 수정, 번호 반납을 한 번에 계획하는 조합만 확인할 수도 있습니다.
+
+```sh
+go test -count=1 -run '^TestPhoneNumberMultipleResources$' -v .
+```
+
+새 시나리오는 번호 테스트에 `t.Run`으로 추가하세요.\
+`newNumberScenario`가 번호 목록, 모의 API, Terraform 작업 디렉터리를 격리합니다.\
+API 오류가 필요한 경우 `respond`로 응답을 지정하고, `applyPlan`으로 리소스 주소별 작업을 검증한 뒤 같은 계획을 적용합니다.
 
 로컬에서 빌드한 바이너리를 사용하려면 `dev.tfrc`를 만들고 `bin`의 절대 경로를 지정합니다.
 
