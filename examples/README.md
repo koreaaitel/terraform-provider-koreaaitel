@@ -9,7 +9,7 @@ API 키를 Terraform 설정에서 전달하는 방법과 지원하는 키 종류
 
 ## 070 번호 발급
 
-[번호 한 개 예제](phone-number/main.tf) 또는 [번호 여러 개 예제](multiple-phone-numbers/main.tf)를 새 디렉터리에 `main.tf`로 저장합니다. 예제와 호환되는 버전이 Terraform Registry에 게시되면 그 디렉터리에서 아래 명령을 실행합니다. 게시 전에 소스로 빌드해 확인하려면 [로컬 개발 안내](../docs/development/README.md)를 참고하세요.
+[번호 한 개 예제](phone-number/main.tf) 또는 [번호 여러 개 예제](multiple-phone-numbers/main.tf)를 새 디렉터리에 `main.tf`로 저장합니다. 예제와 호환되는 버전이 Terraform Registry에 게시되면 그 디렉터리에서 아래 명령을 실행합니다. 게시 전에 소스로 빌드해 확인하려면 [로컬 개발 안내](../CONTRIBUTING.md)를 참고하세요.
 
 ```sh
 terraform init
@@ -18,4 +18,4 @@ terraform apply
 
 발급 결과는 단일 번호의 경우 `phone_number` 출력에서, 여러 번호의 경우 `phone_numbers` 출력의 회선 이름별 값에서 확인합니다.
 
-[번호 관리](../docs/README.md) · [프로바이더 홈](../README.md)
+[`koreaaitel_phone_number` 리소스](../docs/resources/phone_number.md) · [프로바이더 홈](../README.md)

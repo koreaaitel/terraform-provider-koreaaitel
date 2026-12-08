@@ -1,11 +1,11 @@
 ---
 page_title: 한국AI통신 프로바이더
-description: Terraform으로 한국AI통신 070 번호를 발급하고 조회합니다.
+description: Terraform으로 한국AI통신 리소스를 선언하고 관리합니다.
 ---
 
 # 한국AI통신 프로바이더
 
-Terraform 리소스 하나에 한국AI통신 070 번호 하나가 배정됩니다.
+Terraform으로 한국AI통신 리소스를 선언하고 관리할 수 있습니다.
 
 ## 시작하기
 

@@ -50,6 +50,8 @@ terraform import koreaaitel_phone_number.main ACxxxxxxxx/07000000000
 
 ## 관리 해제와 반납
 
+프로바이더는 `terraform destroy`로 번호를 반납하는 기능을 지원하지 않습니다.
+
 번호를 보유한 채 Terraform 관리에서 제거하려면 리소스 선언과 해당 리소스를 참조하는 출력을 제거한 뒤 다음 블록을 추가합니다.
 
 ```hcl

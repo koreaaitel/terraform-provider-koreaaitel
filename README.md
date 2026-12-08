@@ -1,9 +1,17 @@
 # 한국AI통신 Terraform 프로바이더
 
-`koreaaitel/koreaaitel`로 한국AI통신 계정에 070 번호를 발급하고 조회할 수 있습니다.
+Terraform으로 한국AI통신 리소스를 선언하고 관리할 수 있습니다.
 
-## 문서
+## 시작하기
 
-- [시작하기](examples/README.md)에서 API 키를 설정하고 번호 한 개 또는 여러 개를 발급합니다.
-- [번호 관리](docs/README.md)에서 번호 추가, 발급 확인, 기존 번호 가져오기와 반납을 안내합니다.
-- [개발과 배포](docs/development/README.md)에서 로컬 빌드와 테스트, GitHub 릴리스 및 Terraform Registry 등록 절차를 확인할 수 있습니다.
+프로바이더 소스 주소는 `koreaaitel/koreaaitel`입니다. 계정 준비, API 키 설정, 설치 및 실행 방법은 [시작하기](examples/README.md)를 참고하세요.
+
+## 지원 리소스
+
+| 리소스 | 기능 | Terraform 예제 |
+| --- | --- | --- |
+| [`koreaaitel_phone_number`](docs/resources/phone_number.md) | 070 번호 발급·조회 및 기존 번호 가져오기 | [단일 번호](examples/phone-number/main.tf) · [여러 번호](examples/multiple-phone-numbers/main.tf) |
+
+## 개발 및 릴리스
+
+[로컬 개발](CONTRIBUTING.md) · [릴리스와 Terraform Registry 등록](RELEASE.md)
