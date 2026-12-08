@@ -14,6 +14,7 @@ import (
 )
 
 var errorCodePattern = regexp.MustCompile(`^[A-Za-z0-9_]{1,80}$`)
+var apiResourceIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 type client struct {
 	baseURL   string
@@ -40,6 +41,7 @@ type phoneNumber struct {
 type apiError struct {
 	status int
 	code   string
+	issues []string
 }
 
 func (e *apiError) Error() string {
@@ -53,6 +55,12 @@ func (e *apiError) Error() string {
 		return "이 API 키에는 요청한 작업의 권한이 없습니다. 콘솔에서 API 키 권한을 확인하세요."
 	case "agent_in_use":
 		return "이 에이전트에 연결된 번호가 있습니다. 해당 번호의 착신 대상을 먼저 변경하세요."
+	case "call_flow_in_use":
+		return "이 콜 플로우를 사용하는 번호 또는 진행 중인 배치가 있습니다. 착신 대상을 변경하거나 배치가 완료된 뒤 삭제하세요."
+	case "call_flow_invalid_graph":
+		return strings.Join(append([]string{"콜 플로우 구성이 올바르지 않습니다."}, e.issues...), "\n")
+	case "call_flow_graph_too_large":
+		return "콜 플로우 그래프는 256KB 이하여야 합니다."
 	case "api_key_recording_settings_restricted":
 		return "발신번호 범위를 지정한 API 키로는 번호의 녹음 설정을 변경할 수 없습니다. 발신번호 범위를 지정하지 않은 API 키를 사용하세요."
 	case "access_denied":
@@ -286,6 +294,10 @@ func (c *client) apiRequest(ctx context.Context, method, path string, body io.Re
 		var failure struct {
 			Code    string          `json:"code"`
 			Message json.RawMessage `json:"error"`
+			Issues  []struct {
+				Path    string `json:"path"`
+				Message string `json:"message"`
+			} `json:"issues"`
 		}
 		if err := decoder.Decode(&failure); err != nil {
 			return &apiError{status: resp.StatusCode}
@@ -298,7 +310,16 @@ func (c *client) apiRequest(ctx context.Context, method, path string, body io.Re
 		if code == "" {
 			code = legacyAPIErrorCode(resp.StatusCode, failure.Message)
 		}
-		return &apiError{status: resp.StatusCode, code: code}
+		apiFailure := &apiError{status: resp.StatusCode, code: code}
+		if code == "call_flow_invalid_graph" {
+			for _, issue := range failure.Issues[:min(len(failure.Issues), 5)] {
+				if issue.Path != "" && issue.Message != "" {
+					line := strings.Join(strings.Fields(issue.Path+" — "+issue.Message), " ")
+					apiFailure.issues = append(apiFailure.issues, strings.ReplaceAll(line, c.apiKey, "[가림]"))
+				}
+			}
+		}
+		return apiFailure
 	}
 	if expectedStatus == http.StatusNoContent {
 		return nil

@@ -24,3 +24,7 @@ terraform apply
 Registry 게시 전에 소스로 빌드해 확인하려면 [로컬 개발 안내](../CONTRIBUTING.md)를 참고하세요.
 
 [`koreaaitel_phone_number` 리소스](../docs/resources/phone_number.md) · [프로바이더 홈](../README.md)
+
+## 콜 플로우
+
+[`main.tf`](call-flow/main.tf)와 [`call-flow.json`](call-flow/call-flow.json)을 같은 디렉터리에 둡니다. 이 예제는 안내 후 통화를 종료하는 콜 플로우를 만들고 `call_flow_id`를 출력합니다. [번호 착신 연결 예제](../docs/resources/call_flow.md#terraform에서-정의하기)
