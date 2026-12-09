@@ -81,7 +81,7 @@ resource "koreaaitel_agent" "support" {
 
 `enabled`는 지식 검색을 켜거나 끕니다. `knowledge`를 생략하면 현재 설정을 유지합니다.
 
-검색에 사용할 문서는 콘솔이나 API에서 에이전트에 등록합니다. [지식 문서 등록](https://docs.koreaaitel.com/agents#지식-문서-등록)
+검색할 문서는 에이전트에 등록합니다. [Terraform 지식 문서 리소스](https://github.com/koreaaitel/terraform-provider-koreaaitel/blob/main/docs/resources/agent_knowledge_document.md) · [공개 API](https://docs.koreaaitel.com/agents#지식-문서-등록)
 
 ## 상담원 전환
 
