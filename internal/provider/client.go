@@ -55,6 +55,8 @@ func (e *apiError) Error() string {
 		return "이 API 키에는 요청한 작업의 권한이 없습니다. 콘솔에서 API 키 권한을 확인하세요."
 	case "agent_in_use":
 		return "이 에이전트에 연결된 번호가 있습니다. 해당 번호의 착신 대상을 먼저 변경하세요."
+	case "api_key_agent_transfer_restricted":
+		return "발신번호 범위를 지정한 API 키로는 상담원 전환 설정을 변경할 수 없습니다. 발신번호 범위를 지정하지 않은 API 키를 사용하세요."
 	case "call_flow_in_use":
 		return "이 콜 플로우를 사용하는 번호 또는 진행 중인 배치가 있습니다. 착신 대상을 변경하거나 배치가 완료된 뒤 삭제하세요."
 	case "call_flow_invalid_graph":

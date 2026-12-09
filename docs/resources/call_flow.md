@@ -11,9 +11,7 @@ description: 한국AI통신 콜 플로우를 관리합니다.
 
 ### Terraform에서 정의하기
 
-에이전트 ID처럼 다른 Terraform 리소스의 값을 참조하려면 `jsonencode()`를 사용합니다.
-
-평일 한국시간 09:00부터 18:00까지는 에이전트가 전화를 받고, 그 외에는 영업시간을 안내한 뒤 통화를 종료합니다.
+평일 09:00~18:00(한국시간)에는 에이전트로 연결하고, 그 외에는 영업시간을 안내한 뒤 종료합니다.
 
 ```hcl
 resource "koreaaitel_agent" "support" {
@@ -59,7 +57,7 @@ resource "koreaaitel_phone_number" "support" {
 
 ### JSON 파일로 관리하기
 
-그래프를 별도 파일로 관리하려면 `file()`로 읽습니다. [예제 `main.tf`](https://github.com/koreaaitel/terraform-provider-koreaaitel/blob/main/examples/call-flow/main.tf) · [예제 `call-flow.json`](https://github.com/koreaaitel/terraform-provider-koreaaitel/blob/main/examples/call-flow/call-flow.json)
+`main.tf`와 `call-flow.json`을 같은 디렉터리에 둡니다. [전체 예제](https://github.com/koreaaitel/terraform-provider-koreaaitel/tree/main/examples/call-flow)
 
 ```hcl
 resource "koreaaitel_call_flow" "support" {
@@ -68,12 +66,10 @@ resource "koreaaitel_call_flow" "support" {
 }
 ```
 
-콘솔에서 만든 콜 플로우를 이어서 관리하려면 조회 응답의 `graph` 객체를 파일에 저장하고 기존 콜 플로우를 가져옵니다. `name`에는 조회 응답의 이름을 사용합니다. [콜 플로우 조회 API](https://docs.koreaaitel.com/api-reference/claw-ops-api/call-flows/get-call-flow)
-
 ## 인자
 
 - `name` (필수) 콜 플로우 이름입니다. 최대 80자입니다.
-- `graph` (필수) `version`, `start`, `nodes`를 포함하는 JSON 문자열입니다. [콜 플로우 API](https://docs.koreaaitel.com/api-reference/claw-ops-api/call-flows/create-call-flow)
+- `graph` (필수) `version`, `start`, `nodes`를 포함하는 JSON 문자열입니다. 다른 리소스의 값을 참조할 때는 `jsonencode()`를 사용합니다. [그래프 스키마](https://docs.koreaaitel.com/api-reference/claw-ops-api/call-flows/create-call-flow)
 
 ## 출력 속성
 
@@ -82,9 +78,9 @@ resource "koreaaitel_call_flow" "support" {
 
 ## 가져오기
 
-가져오기 ID는 `<계정 ID>/<콜 플로우 ID>` 형식입니다.
+가져오기 ID는 `<계정 ID>/<콜 플로우 ID>`입니다. 기존 `name`과 `graph`는 조회 응답에서 확인합니다. [콜 플로우 조회 API](https://docs.koreaaitel.com/api-reference/claw-ops-api/call-flows/get-call-flow)
 
-생성 확인 대기 중이면 콘솔에서 생성 여부를 확인하세요. 대기 상태를 정리한 뒤 생성된 콜 플로우는 가져오고, 미생성을 확인한 경우 다시 적용합니다. [상태 정리 방법](https://developer.hashicorp.com/terraform/cli/commands/state/rm)
+생성 확인 대기 중이면 콘솔에서 결과를 확인한 뒤 대기 상태를 정리하세요. 생성됐다면 가져오고, 미생성이면 다시 적용합니다. [대기 상태 정리](https://developer.hashicorp.com/terraform/cli/commands/state/rm)
 
 ## 삭제
 

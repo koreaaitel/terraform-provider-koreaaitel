@@ -33,6 +33,7 @@ type agentModel struct {
 	Instructions  types.String `tfsdk:"instructions"`
 	Greeting      types.Bool   `tfsdk:"greeting"`
 	Configuration types.Object `tfsdk:"configuration"`
+	Transfer      types.Object `tfsdk:"transfer"`
 }
 
 type agentFields struct {
@@ -88,6 +89,7 @@ func (*agentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"configuration": agentConfigurationSchema(),
+			"transfer":      agentTransferSchema(),
 		},
 	}
 }
@@ -119,6 +121,7 @@ func (*agentResource) ValidateConfig(ctx context.Context, req resource.ValidateC
 		resp.Diagnostics.AddAttributeError(path.Root("instructions"), "에이전트 지침이 너무 깁니다.", "지침은 최대 16,000자로 입력하세요.")
 	}
 	validateAgentConfiguration(config.Configuration, &resp.Diagnostics)
+	validateAgentTransfer(config.Transfer, &resp.Diagnostics)
 }
 
 func (*agentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -131,6 +134,11 @@ func (*agentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 	}
 	if !resp.Diagnostics.HasError() && !req.Plan.Raw.IsNull() {
 		planAgentConfiguration(ctx, req, resp)
+		var transfer types.Object
+		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("transfer"), &transfer)...)
+		if !resp.Diagnostics.HasError() {
+			validateAgentTransfer(transfer, &resp.Diagnostics)
+		}
 	}
 }
 
@@ -153,6 +161,18 @@ func (r *agentResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 	if err == nil {
 		plan.readAgent(record)
+		if !plan.Transfer.IsNull() {
+			if err := r.client.applyAgentTransfer(ctx, record.AgentID, plan.Transfer); err != nil {
+				resp.Diagnostics.AddAttributeError(path.Root("transfer"), "상담원 전환을 적용하지 못했습니다.", err.Error())
+				// This create owns the new agent and no dependent resource has its ID yet.
+				cleanup := r.client.apiRequest(ctx, http.MethodDelete, agentPath(record.AgentID), nil, nil)
+				if cleanup == nil || hasAPICode(cleanup, http.StatusNotFound, "AGENT_NOT_FOUND") {
+					return
+				}
+				plan.Transfer = types.ObjectNull(agentTransferTypes)
+				resp.Diagnostics.AddWarning("생성한 에이전트가 남아 있습니다.", "에이전트 ID는 Terraform 상태에 저장했습니다. "+cleanup.Error())
+			}
+		}
 	} else {
 		// 서버가 생성했을 수 있으므로 ID 없이 상태를 남겨 다음 적용에서 중복 생성을 막는다.
 		plan.AgentID = types.StringNull()
@@ -190,6 +210,14 @@ func (r *agentResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		return
 	}
 	state.readAgent(record)
+	if !state.Transfer.IsNull() {
+		transfer, err := r.client.requestAgentTransfer(ctx, http.MethodGet, record.AgentID, nil)
+		if err != nil {
+			resp.Diagnostics.AddAttributeError(path.Root("transfer"), "상담원 전환 설정을 조회하지 못했습니다.", err.Error())
+			return
+		}
+		state.Transfer = transfer.stateValue(state.Transfer)
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -229,6 +257,13 @@ func (r *agentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	}
 	plan.AgentID = state.AgentID
 	plan.AccountID = state.AccountID
+	if !plan.Transfer.IsNull() && !plan.Transfer.Equal(state.Transfer) {
+		if err := r.client.applyAgentTransfer(ctx, state.AgentID.ValueString(), plan.Transfer); err != nil {
+			// Keep successful agent changes and retry only the failed transfer change on the next apply.
+			plan.Transfer = state.Transfer
+			resp.Diagnostics.AddAttributeError(path.Root("transfer"), "상담원 전환을 적용하지 못했습니다.", err.Error())
+		}
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -264,7 +299,11 @@ func (r *agentResource) ImportState(ctx context.Context, req resource.ImportStat
 		resp.Diagnostics.AddError("에이전트를 가져오지 못했습니다.", err.Error())
 		return
 	}
-	state := agentModel{AccountID: types.StringValue(accountID), Configuration: types.ObjectNull(agentConfigurationTypes)}
+	state := agentModel{
+		AccountID:     types.StringValue(accountID),
+		Configuration: types.ObjectNull(agentConfigurationTypes),
+		Transfer:      types.ObjectNull(agentTransferTypes),
+	}
 	state.readAgent(record)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
