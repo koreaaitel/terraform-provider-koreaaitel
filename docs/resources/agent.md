@@ -28,12 +28,12 @@ resource "koreaaitel_phone_number" "support" {
 - `name` (필수) 에이전트 이름입니다. 최대 80자입니다.
 - `instructions` 에이전트 지침입니다. 최대 16,000자입니다.
 - `greeting`을 `true`로 설정하면 통화 연결 직후 에이전트가 먼저 인사합니다.
-- `configuration` [모델 내장 음성 설정](#모델-내장-음성)
+- `configuration` [모델 내장 음성](#모델-내장-음성) · [지식 검색](#지식-검색)
 - `transfer` [상담원 전환 설정](#상담원-전환)
 
 ## 모델 내장 음성
 
-`configuration`을 지정할 때는 `output_mode`, `llm.model`, `llm.voice`가 필수입니다. [지원 모델과 음성](#내장-음성-id)
+내장 음성을 설정할 때는 `output_mode`, `llm.model`, `llm.voice`가 필수입니다. [지원 모델과 음성](#내장-음성-id)
 
 ```hcl
 resource "koreaaitel_agent" "realtime" {
@@ -63,7 +63,25 @@ resource "koreaaitel_agent" "live" {
 
 `llm.provider`의 기본값은 `realtime_voice`에서 `openai-realtime`, `live`에서 `openai-live`입니다.
 
-`configuration`을 생략하면 신규 에이전트는 GPT Realtime Mini와 Cartesia 기본 음성을 사용합니다. 기존 에이전트는 현재 실행 설정을 유지합니다. 모드를 변경해도 언어와 지식 검색 설정은 유지됩니다.
+`configuration`을 생략하면 신규 에이전트는 GPT Realtime Mini와 Cartesia 기본 음성을 사용합니다. 기존 에이전트는 현재 실행 설정을 유지합니다. 모드를 변경해도 언어와 생략한 지식 검색 설정은 유지됩니다.
+
+## 지식 검색
+
+```hcl
+resource "koreaaitel_agent" "support" {
+  name = "고객센터"
+
+  configuration = {
+    knowledge = {
+      enabled = true
+    }
+  }
+}
+```
+
+`enabled`는 지식 검색을 켜거나 끕니다. `knowledge`를 생략하면 현재 설정을 유지합니다.
+
+검색에 사용할 문서는 콘솔이나 API에서 에이전트에 등록합니다. [지식 문서 등록](https://docs.koreaaitel.com/agents#지식-문서-등록)
 
 ## 상담원 전환
 

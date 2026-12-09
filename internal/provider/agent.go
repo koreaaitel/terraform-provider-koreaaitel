@@ -50,8 +50,8 @@ type agentSettings struct {
 type agentRecord struct {
 	AgentID string `json:"agentId"`
 	agentFields
-	Configuration      json.RawMessage `json:"configuration"`
-	voiceConfiguration agentVoiceConfiguration
+	Configuration json.RawMessage `json:"configuration"`
+	settings      agentRuntimeConfiguration
 }
 
 func (*agentResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -150,7 +150,7 @@ func (r *agentResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 	plan.AccountID = types.StringValue(r.client.accountID)
 	changes := plan.changesFrom(agentModel{})
-	if err := r.client.setAgentConfiguration(ctx, "", plan.Configuration, &changes); err != nil {
+	if err := setAgentConfiguration(plan.Configuration, nil, &changes); err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("configuration"), "에이전트 실행 설정을 적용하지 못했습니다.", err.Error())
 		return
 	}
@@ -160,17 +160,28 @@ func (r *agentResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 	if err == nil {
+		if changes.Configuration == nil && !agentKnowledgeEnabled(plan.Configuration).IsNull() {
+			configured, err := r.configureCreatedAgent(ctx, record, plan.Configuration)
+			if err != nil {
+				resp.Diagnostics.AddAttributeError(path.Root("configuration").AtName("knowledge"), "지식 검색을 적용하지 못했습니다.", err.Error())
+				if r.rollbackAgentCreate(ctx, record.AgentID, resp) {
+					return
+				}
+				plan.readAgent(record)
+				plan.Transfer = types.ObjectNull(agentTransferTypes)
+				resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+				return
+			}
+			record = configured
+		}
 		plan.readAgent(record)
 		if !plan.Transfer.IsNull() {
 			if err := r.client.applyAgentTransfer(ctx, record.AgentID, plan.Transfer); err != nil {
 				resp.Diagnostics.AddAttributeError(path.Root("transfer"), "상담원 전환을 적용하지 못했습니다.", err.Error())
-				// This create owns the new agent and no dependent resource has its ID yet.
-				cleanup := r.client.apiRequest(ctx, http.MethodDelete, agentPath(record.AgentID), nil, nil)
-				if cleanup == nil || hasAPICode(cleanup, http.StatusNotFound, "AGENT_NOT_FOUND") {
+				if r.rollbackAgentCreate(ctx, record.AgentID, resp) {
 					return
 				}
 				plan.Transfer = types.ObjectNull(agentTransferTypes)
-				resp.Diagnostics.AddWarning("생성한 에이전트가 남아 있습니다.", "에이전트 ID는 Terraform 상태에 저장했습니다. "+cleanup.Error())
 			}
 		}
 	} else {
@@ -185,6 +196,24 @@ func (r *agentResource) Create(ctx context.Context, req resource.CreateRequest, 
 		resp.Diagnostics.AddWarning("에이전트 생성 확인 대기", pendingAgentHelp+"\n\n"+err.Error())
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+func (r *agentResource) configureCreatedAgent(ctx context.Context, record agentRecord, plan types.Object) (agentRecord, error) {
+	var changes agentSettings
+	if err := setAgentConfiguration(plan, &record, &changes); err != nil || changes.Configuration == nil {
+		return record, err
+	}
+	return r.client.requestAgent(ctx, http.MethodPatch, record.AgentID, &changes)
+}
+
+func (r *agentResource) rollbackAgentCreate(ctx context.Context, id string, resp *resource.CreateResponse) bool {
+	// No dependent resource receives the new agent ID until Create finishes.
+	err := r.client.apiRequest(ctx, http.MethodDelete, agentPath(id), nil, nil)
+	if err == nil || hasAPICode(err, http.StatusNotFound, "AGENT_NOT_FOUND") {
+		return true
+	}
+	resp.Diagnostics.AddWarning("생성한 에이전트가 남아 있습니다.", "에이전트 ID는 Terraform 상태에 저장했습니다. "+err.Error())
+	return false
 }
 
 func (r *agentResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -237,8 +266,12 @@ func (r *agentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		return
 	}
 	changes := plan.changesFrom(state)
-	if !plan.Configuration.Equal(state.Configuration) {
-		if err := r.client.setAgentConfiguration(ctx, state.AgentID.ValueString(), plan.Configuration, &changes); err != nil {
+	if !plan.Configuration.IsNull() && !plan.Configuration.Equal(state.Configuration) {
+		current, err := r.client.requestAgent(ctx, http.MethodGet, state.AgentID.ValueString(), nil)
+		if err == nil {
+			err = setAgentConfiguration(plan.Configuration, &current, &changes)
+		}
+		if err != nil {
 			resp.Diagnostics.AddAttributeError(path.Root("configuration"), "에이전트 실행 설정을 적용하지 못했습니다.", err.Error())
 			return
 		}
@@ -316,7 +349,7 @@ func (m *agentModel) readAgent(record agentRecord) {
 	m.Instructions = types.StringPointerValue(record.Instructions)
 	m.Greeting = types.BoolPointerValue(record.Greeting)
 	if !m.Configuration.IsNull() {
-		m.Configuration = record.voiceConfiguration.value()
+		m.Configuration = record.settings.stateValue(m.Configuration)
 	}
 }
 
@@ -361,7 +394,7 @@ func (c *client) requestAgent(ctx context.Context, method, id string, changes *a
 		return agentRecord{}, errors.New("API 응답에서 에이전트의 ID와 설정을 확인하지 못했습니다.")
 	}
 	if len(record.Configuration) != 0 {
-		if err := json.Unmarshal(record.Configuration, &record.voiceConfiguration); err != nil {
+		if err := json.Unmarshal(record.Configuration, &record.settings); err != nil {
 			return agentRecord{}, errors.New("API 응답에서 에이전트의 실행 설정을 확인하지 못했습니다.")
 		}
 	}
@@ -371,9 +404,15 @@ func (c *client) requestAgent(ctx context.Context, method, id string, changes *a
 		return agentRecord{}, errors.New("API 응답의 에이전트 설정이 요청과 다릅니다.")
 	}
 	if changes != nil && changes.Configuration != nil {
-		var requested agentVoiceConfiguration
-		if err := json.Unmarshal(*changes.Configuration, &requested); err != nil || requested != record.voiceConfiguration {
+		var requested agentRuntimeConfiguration
+		if err := json.Unmarshal(*changes.Configuration, &requested); err != nil || requested.agentVoiceConfiguration != record.settings.agentVoiceConfiguration {
 			return agentRecord{}, errors.New("API 응답의 에이전트 실행 설정이 요청과 다릅니다.")
+		}
+		if requested.Knowledge != nil {
+			saved := record.settings.Knowledge
+			if saved == nil || !matchesBoolOption(requested.Knowledge.Enabled, saved.Enabled) || requested.Knowledge.TopK != saved.TopK {
+				return agentRecord{}, errors.New("API 응답의 지식 검색 설정이 요청과 다릅니다.")
+			}
 		}
 	}
 	return record, nil
