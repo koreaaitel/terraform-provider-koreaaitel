@@ -99,6 +99,7 @@ func (*koreaaitelProvider) Resources(_ context.Context) []func() resource.Resour
 	return []func() resource.Resource{
 		func() resource.Resource { return &phoneNumberResource{} },
 		func() resource.Resource { return &agentResource{} },
+		func() resource.Resource { return &agentKnowledgeDocumentResource{} },
 		func() resource.Resource { return &callFlowResource{} },
 	}
 }
