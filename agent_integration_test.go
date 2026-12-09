@@ -197,6 +197,9 @@ type agentAPIFixture struct {
 	loseCreateResponse  bool
 	configuration       json.RawMessage
 	configurationWrites int
+	transfer            map[string]any
+	transferWrites      int
+	rejectTransfer      bool
 }
 
 func newAgentScenario(t *testing.T, loseCreateResponse bool) (*agentAPIFixture, *terraformWorkspace) {
@@ -238,6 +241,10 @@ func (f *agentAPIFixture) requireConfiguration(t *testing.T, want string, writes
 }
 
 func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.URL.Path == agentsPath+"/"+testAgentID+"/transfer" {
+		f.serveTransfer(w, req)
+		return
+	}
 	if req.URL.Path != agentsPath && req.URL.Path != agentsPath+"/"+testAgentID {
 		f.numbers.serveHTTP(w, req)
 		return
@@ -272,6 +279,7 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		if creating {
 			f.creates++
 			f.record = testAgentRecord{AgentID: testAgentID, Instructions: "기본 지침", Greeting: true}
+			f.transfer = defaultTestAgentTransfer()
 		}
 		if changes.Name != nil {
 			f.record.Name = strings.TrimSpace(*changes.Name)
@@ -306,6 +314,7 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		f.record = testAgentRecord{}
 		f.configuration = nil
+		f.transfer = nil
 		w.WriteHeader(http.StatusNoContent)
 		return
 	default:
