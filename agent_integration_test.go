@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -113,6 +115,21 @@ func TestAgentVoiceConfiguration(t *testing.T) {
 	api.requireConfiguration(t, `{"outputMode":"realtime_voice","llm":{"provider":"openai-realtime","model":"gpt-realtime-2.1-mini","voice":"marin"}}`, 1)
 	tf.requirePlan(nil)
 
+	// Earlier provider versions did not store the knowledge attribute in configuration.
+	statePath := filepath.Join(tf.dir, "terraform.tfstate")
+	savedState, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousState := strings.Replace(string(savedState), `"knowledge": null,`, "", 1)
+	if previousState == string(savedState) {
+		t.Fatal("expected a null knowledge attribute in the current state")
+	}
+	if err := os.WriteFile(statePath, []byte(previousState), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tf.requirePlan(nil)
+
 	api.mu.Lock()
 	api.configuration = json.RawMessage(`{"outputMode":"realtime_voice","language":"en","knowledge":{"enabled":true,"topK":7},"stt":null,"llm":{"provider":"openai-realtime","model":"gpt-realtime-2.1-mini","voice":"marin","turn_eagerness":"low"}}`)
 	api.mu.Unlock()
@@ -197,6 +214,7 @@ type agentAPIFixture struct {
 	loseCreateResponse  bool
 	configuration       json.RawMessage
 	configurationWrites int
+	rejectConfiguration bool
 	transfer            map[string]any
 	transferWrites      int
 	rejectTransfer      bool
@@ -276,9 +294,14 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if changes.Configuration != nil && f.rejectConfiguration {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		if creating {
 			f.creates++
 			f.record = testAgentRecord{AgentID: testAgentID, Instructions: "기본 지침", Greeting: true}
+			f.configuration = json.RawMessage(defaultTestAgentConfiguration)
 			f.transfer = defaultTestAgentTransfer()
 		}
 		if changes.Name != nil {

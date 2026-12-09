@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -24,9 +23,12 @@ var agentLLMTypes = map[string]attr.Type{
 	"voice":    types.StringType,
 }
 
+var agentKnowledgeTypes = map[string]attr.Type{"enabled": types.BoolType}
+
 var agentConfigurationTypes = map[string]attr.Type{
 	"output_mode": types.StringType,
 	"llm":         types.ObjectType{AttrTypes: agentLLMTypes},
+	"knowledge":   types.ObjectType{AttrTypes: agentKnowledgeTypes},
 }
 
 var realtimeVoices = []string{
@@ -68,22 +70,39 @@ type agentVoiceLLM struct {
 	Voice    string `json:"voice"`
 }
 
+type agentRuntimeConfiguration struct {
+	agentVoiceConfiguration
+	Knowledge *agentKnowledgeConfiguration `json:"knowledge"`
+}
+
+type agentKnowledgeConfiguration struct {
+	Enabled *bool `json:"enabled"`
+	TopK    int   `json:"topK"`
+}
+
 func agentConfigurationSchema() schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
 		Optional:    true,
-		Description: "모델 내장 음성 실행 설정입니다. 생략하면 현재 설정을 유지합니다.",
+		Description: "모델 내장 음성과 지식 검색 설정입니다. 생략한 설정은 현재 값을 유지합니다.",
 		Attributes: map[string]schema.Attribute{
 			"output_mode": schema.StringAttribute{
-				Required:    true,
+				Optional:    true,
 				Description: "GPT Realtime은 realtime_voice, GPT‑Live는 live를 지정합니다.",
 			},
 			"llm": schema.SingleNestedAttribute{
-				Required:    true,
+				Optional:    true,
 				Description: "음성 모델의 제공자, 모델 및 내장 음성입니다.",
 				Attributes: map[string]schema.Attribute{
 					"provider": schema.StringAttribute{Optional: true, Computed: true, Description: "생략하면 실행 모드에 따라 openai-realtime 또는 openai-live가 적용됩니다."},
 					"model":    schema.StringAttribute{Required: true, Description: "음성 모델 ID입니다."},
 					"voice":    schema.StringAttribute{Required: true, Description: "모델의 내장 음성 ID입니다."},
+				},
+			},
+			"knowledge": schema.SingleNestedAttribute{
+				Optional:    true,
+				Description: "통화 중 등록한 지식 문서의 검색 설정입니다.",
+				Attributes: map[string]schema.Attribute{
+					"enabled": schema.BoolAttribute{Required: true, Description: "통화 중 등록한 지식 문서를 검색합니다."},
 				},
 			},
 		},
@@ -128,6 +147,17 @@ func validateAgentConfiguration(value types.Object, diags *diag.Diagnostics) {
 	p := path.Root("configuration")
 	fields := value.Attributes()
 	mode := fields["output_mode"].(types.String)
+	llm := fields["llm"].(types.Object)
+	if mode.IsNull() && llm.IsNull() {
+		if fields["knowledge"].IsNull() {
+			diags.AddAttributeError(p, "에이전트 실행 설정이 비어 있습니다.", "output_mode와 llm을 함께 지정하거나 knowledge를 지정하세요.")
+		}
+		return
+	}
+	if mode.IsNull() || llm.IsNull() {
+		diags.AddAttributeError(p, "음성 설정을 모두 지정하세요.", "output_mode와 llm을 함께 입력하세요.")
+		return
+	}
 	if mode.IsUnknown() {
 		return
 	}
@@ -136,8 +166,7 @@ func validateAgentConfiguration(value types.Object, diags *diag.Diagnostics) {
 		diags.AddAttributeError(p.AtName("output_mode"), "에이전트 실행 모드가 올바르지 않습니다.", "realtime_voice 또는 live를 입력하세요.")
 		return
 	}
-	llm := fields["llm"].(types.Object)
-	if llm.IsNull() || llm.IsUnknown() {
+	if llm.IsUnknown() {
 		return
 	}
 	p = p.AtName("llm")
@@ -187,66 +216,147 @@ func (c agentVoiceConfiguration) valid() bool {
 	return ok && c.LLM.Provider == selected.provider && strings.TrimSpace(c.LLM.Model) != "" && strings.TrimSpace(c.LLM.Voice) != ""
 }
 
-func (c agentVoiceConfiguration) value() types.Object {
-	if !c.valid() {
-		return types.ObjectNull(agentConfigurationTypes)
+func agentKnowledgeEnabled(value types.Object) types.Bool {
+	if value.IsNull() {
+		return types.BoolNull()
 	}
-	return types.ObjectValueMust(agentConfigurationTypes, map[string]attr.Value{
-		"output_mode": types.StringValue(c.OutputMode),
-		"llm": types.ObjectValueMust(agentLLMTypes, map[string]attr.Value{
-			"provider": types.StringValue(c.LLM.Provider),
-			"model":    types.StringValue(c.LLM.Model),
-			"voice":    types.StringValue(c.LLM.Voice),
-		}),
-	})
+	if value.IsUnknown() {
+		return types.BoolUnknown()
+	}
+	knowledge := value.Attributes()["knowledge"].(types.Object)
+	if knowledge.IsNull() {
+		return types.BoolNull()
+	}
+	if knowledge.IsUnknown() {
+		return types.BoolUnknown()
+	}
+	return knowledge.Attributes()["enabled"].(types.Bool)
 }
 
-func (c *client) setAgentConfiguration(ctx context.Context, id string, value types.Object, changes *agentSettings) error {
+func (c agentRuntimeConfiguration) stateValue(managed types.Object) types.Object {
+	fields := managed.Attributes()
+	if !fields["llm"].IsNull() {
+		fields["output_mode"] = types.StringNull()
+		fields["llm"] = types.ObjectNull(agentLLMTypes)
+		if c.valid() {
+			fields["output_mode"] = types.StringValue(c.OutputMode)
+			fields["llm"] = types.ObjectValueMust(agentLLMTypes, map[string]attr.Value{
+				"provider": types.StringValue(c.LLM.Provider),
+				"model":    types.StringValue(c.LLM.Model),
+				"voice":    types.StringValue(c.LLM.Voice),
+			})
+		}
+	}
+	if !fields["knowledge"].IsNull() {
+		fields["knowledge"] = types.ObjectNull(agentKnowledgeTypes)
+		if c.Knowledge != nil && c.Knowledge.Enabled != nil {
+			fields["knowledge"] = types.ObjectValueMust(agentKnowledgeTypes, map[string]attr.Value{
+				"enabled": types.BoolPointerValue(c.Knowledge.Enabled),
+			})
+		}
+	}
+	if fields["llm"].IsNull() && fields["knowledge"].IsNull() {
+		return types.ObjectNull(agentConfigurationTypes)
+	}
+	return types.ObjectValueMust(agentConfigurationTypes, fields)
+}
+
+func setAgentConfiguration(value types.Object, current *agentRecord, changes *agentSettings) error {
 	if value.IsNull() {
 		return nil
 	}
-	desired := parseAgentVoiceConfiguration(value)
-	if !desired.valid() {
+	voice := parseAgentVoiceConfiguration(value)
+	knowledge := agentKnowledgeEnabled(value)
+	if knowledge.IsUnknown() {
+		return errors.New("지식 검색 사용 여부를 확인하세요.")
+	}
+	if !value.Attributes()["llm"].IsNull() && !voice.valid() {
 		return errors.New("실행 모드, 제공자, 모델 및 내장 음성을 확인하세요.")
 	}
+	if current == nil && !voice.valid() {
+		// A knowledge-only create uses the API's default voice before changing knowledge.
+		return nil
+	}
 	var previous json.RawMessage
-	sameMode := false
-	if id != "" {
-		record, err := c.requestAgent(ctx, http.MethodGet, id, nil)
+	var previousSettings agentRuntimeConfiguration
+	if current != nil {
+		previous = current.Configuration
+		previousSettings = current.settings
+		if previousSettings.OutputMode == "" || previousSettings.LLM.Provider == "" {
+			return errors.New("API 응답에서 현재 실행 설정을 확인하지 못했습니다.")
+		}
+	}
+	voiceChanged := voice.valid() && voice != previousSettings.agentVoiceConfiguration
+	knowledgeChanged := !knowledge.IsNull() && (previousSettings.Knowledge == nil ||
+		!matchesBoolOption(knowledge.ValueBoolPointer(), previousSettings.Knowledge.Enabled))
+	if !voiceChanged && !knowledgeChanged {
+		return nil
+	}
+
+	payload := previous
+	if voiceChanged {
+		sameMode := voice.OutputMode == previousSettings.OutputMode && voice.LLM.Provider == previousSettings.LLM.Provider
+		var err error
+		payload, err = voice.payload(previous, sameMode)
 		if err != nil {
 			return err
 		}
-		current := record.voiceConfiguration
-		if current.OutputMode == "" || current.LLM.Provider == "" {
-			return errors.New("API 응답에서 현재 실행 설정을 확인하지 못했습니다.")
-		}
-		if desired == current {
-			return nil
-		}
-		previous = record.Configuration
-		sameMode = desired.OutputMode == current.OutputMode && desired.LLM.Provider == current.LLM.Provider
 	}
-	payload, err := desired.payload(previous, sameMode)
-	if err != nil {
-		return err
+	if knowledgeChanged {
+		var err error
+		payload, err = withAgentKnowledge(payload, knowledge.ValueBoolPointer())
+		if err != nil {
+			return err
+		}
 	}
 	changes.Configuration = &payload
 	return nil
+}
+
+func withAgentKnowledge(payload json.RawMessage, enabled *bool) (json.RawMessage, error) {
+	configuration, err := editableAgentConfiguration(payload)
+	if err != nil {
+		return nil, err
+	}
+	// The API requires topK when knowledge is sent. Use the API default if it was absent.
+	knowledge := agentKnowledgeConfiguration{TopK: 5}
+	if previous := configuration["knowledge"]; previous != nil {
+		if err := json.Unmarshal(previous, &knowledge); err != nil {
+			return nil, err
+		}
+	}
+	knowledge.Enabled = enabled
+	configuration["knowledge"], err = json.Marshal(knowledge)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(configuration)
+}
+
+func editableAgentConfiguration(payload json.RawMessage) (map[string]json.RawMessage, error) {
+	var configuration map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &configuration); err != nil {
+		return nil, err
+	}
+	if configuration == nil {
+		return nil, errors.New("API 응답에서 현재 실행 설정을 확인하지 못했습니다.")
+	}
+	// Unused slots are returned as null and must be omitted in a replacement request.
+	for key, value := range configuration {
+		if string(value) == "null" {
+			delete(configuration, key)
+		}
+	}
+	return configuration, nil
 }
 
 func (c agentVoiceConfiguration) payload(previous json.RawMessage, sameMode bool) (json.RawMessage, error) {
 	if previous == nil {
 		return json.Marshal(c)
 	}
-	// GET returns unused slots as null. PATCH accepts only slots configured for the selected mode.
-	var configuration map[string]json.RawMessage
-	if err := json.Unmarshal(previous, &configuration); err != nil {
+	configuration, err := editableAgentConfiguration(previous)
+	if err != nil {
 		return nil, err
-	}
-	for key, value := range configuration {
-		if string(value) == "null" {
-			delete(configuration, key)
-		}
 	}
 	if !sameMode {
 		return json.Marshal(struct {
