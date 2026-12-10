@@ -75,7 +75,7 @@ func (p *koreaaitelProvider) Configure(ctx context.Context, req provider.Configu
 		return
 	}
 
-	resp.ResourceData = &client{
+	apiClient := &client{
 		baseURL:   p.apiBaseURL,
 		accountID: accountID,
 		apiKey:    apiKey,
@@ -86,6 +86,8 @@ func (p *koreaaitelProvider) Configure(ctx context.Context, req provider.Configu
 			},
 		},
 	}
+	resp.ResourceData = apiClient
+	resp.DataSourceData = apiClient
 }
 
 func configValue(value types.String, environment string) string {
@@ -105,5 +107,7 @@ func (*koreaaitelProvider) Resources(_ context.Context) []func() resource.Resour
 }
 
 func (*koreaaitelProvider) DataSources(_ context.Context) []func() datasource.DataSource {
-	return nil
+	return []func() datasource.DataSource{
+		func() datasource.DataSource { return &agentDataSource{} },
+	}
 }
