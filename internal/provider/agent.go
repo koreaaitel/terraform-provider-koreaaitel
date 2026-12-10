@@ -27,14 +27,17 @@ type agentResource struct {
 }
 
 type agentModel struct {
-	AccountID     types.String `tfsdk:"account_id"`
-	AgentID       types.String `tfsdk:"agent_id"`
-	Name          types.String `tfsdk:"name"`
-	Instructions  types.String `tfsdk:"instructions"`
-	Greeting      types.Bool   `tfsdk:"greeting"`
-	Configuration types.Object `tfsdk:"configuration"`
-	Transfer      types.Object `tfsdk:"transfer"`
-	Idle          types.Object `tfsdk:"idle"`
+	AccountID           types.String `tfsdk:"account_id"`
+	AgentID             types.String `tfsdk:"agent_id"`
+	Name                types.String `tfsdk:"name"`
+	Instructions        types.String `tfsdk:"instructions"`
+	Greeting            types.Bool   `tfsdk:"greeting"`
+	Configuration       types.Object `tfsdk:"configuration"`
+	Transfer            types.Object `tfsdk:"transfer"`
+	Idle                types.Object `tfsdk:"idle"`
+	MaxDurationSeconds  types.Int64  `tfsdk:"max_duration_seconds"`
+	BeginMessageDelayMs types.Int64  `tfsdk:"begin_message_delay_ms"`
+	OutboundPrewarm     types.Bool   `tfsdk:"outbound_prewarm"`
 }
 
 type agentFields struct {
@@ -45,6 +48,7 @@ type agentFields struct {
 
 type agentSettings struct {
 	agentFields
+	agentCallSettings
 	Configuration *json.RawMessage   `json:"configuration,omitempty"`
 	Idle          *agentIdleSettings `json:"idle,omitempty"`
 }
@@ -52,6 +56,7 @@ type agentSettings struct {
 type agentRecord struct {
 	AgentID string `json:"agentId"`
 	agentFields
+	agentCallSettings
 	Configuration json.RawMessage    `json:"configuration"`
 	Idle          *agentIdleSettings `json:"idle"`
 	settings      agentRuntimeConfiguration
@@ -91,6 +96,18 @@ func (*agentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				Description:   "통화가 연결되면 에이전트가 먼저 인사할지 지정합니다.",
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
+			"max_duration_seconds": schema.Int64Attribute{
+				Optional:    true,
+				Description: "통화 연결부터 종료까지의 최대 시간입니다. 10~7,200초를 지정합니다. 0은 제한을 해제합니다.",
+			},
+			"begin_message_delay_ms": schema.Int64Attribute{
+				Optional:    true,
+				Description: "발신 통화가 연결된 뒤 첫 인사 전 대기 시간입니다. 0~5,000밀리초를 지정합니다.",
+			},
+			"outbound_prewarm": schema.BoolAttribute{
+				Optional:    true,
+				Description: "발신 통화에 상대가 응답하기 전에 첫 인사를 준비합니다.",
+			},
 			"configuration": agentConfigurationSchema(),
 			"transfer":      agentTransferSchema(),
 			"idle":          agentIdleSchema(),
@@ -127,6 +144,7 @@ func (*agentResource) ValidateConfig(ctx context.Context, req resource.ValidateC
 	validateAgentConfiguration(config.Configuration, &resp.Diagnostics)
 	validateAgentTransfer(config.Transfer, &resp.Diagnostics)
 	validateAgentIdle(config.Idle, &resp.Diagnostics)
+	config.validateCallSettings(&resp.Diagnostics)
 }
 
 func (*agentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -139,16 +157,17 @@ func (*agentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 	}
 	if !resp.Diagnostics.HasError() && !req.Plan.Raw.IsNull() {
 		planAgentConfiguration(ctx, req, resp)
-		var transfer types.Object
-		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("transfer"), &transfer)...)
-		if !resp.Diagnostics.HasError() {
-			validateAgentTransfer(transfer, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
 		}
-		var idle types.Object
-		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("idle"), &idle)...)
-		if !resp.Diagnostics.HasError() {
-			validateAgentIdle(idle, &resp.Diagnostics)
+		var plan agentModel
+		resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+		if resp.Diagnostics.HasError() {
+			return
 		}
+		validateAgentTransfer(plan.Transfer, &resp.Diagnostics)
+		validateAgentIdle(plan.Idle, &resp.Diagnostics)
+		plan.validateCallSettings(&resp.Diagnostics)
 	}
 }
 
@@ -363,6 +382,7 @@ func (m *agentModel) readAgent(record agentRecord) {
 	}
 	m.Instructions = types.StringPointerValue(record.Instructions)
 	m.Greeting = types.BoolPointerValue(record.Greeting)
+	m.readCallSettings(record.agentCallSettings)
 	if !m.Configuration.IsNull() {
 		m.Configuration = record.settings.stateValue(m.Configuration)
 	}
@@ -380,6 +400,7 @@ func (m agentModel) changesFrom(previous agentModel) agentSettings {
 		changes.Instructions = m.Instructions.ValueStringPointer()
 	}
 	changes.Greeting = changedBool(m.Greeting, previous.Greeting)
+	changes.agentCallSettings = m.changedCallSettings(previous)
 	if !m.Idle.IsNull() && !m.Idle.Equal(previous.Idle) {
 		changes.Idle = idleSettingsFromConfig(m.Idle)
 	}
@@ -438,6 +459,9 @@ func (c *client) requestAgent(ctx context.Context, method, id string, changes *a
 	}
 	if changes != nil && changes.Idle != nil && !changes.Idle.matches(record.Idle) {
 		return agentRecord{}, errors.New("API 응답의 무응답 처리 설정이 요청과 다릅니다.")
+	}
+	if changes != nil && !changes.agentCallSettings.matches(record.agentCallSettings) {
+		return agentRecord{}, errors.New("API 응답의 에이전트 통화 설정이 요청과 다릅니다.")
 	}
 	return record, nil
 }

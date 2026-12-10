@@ -30,9 +30,14 @@ resource "koreaaitel_phone_number" "support" {
 | `name` | 에이전트 이름. 필수, 최대 80자. |
 | `instructions` | 에이전트 지침. 최대 16,000자. |
 | `greeting` | 연결 직후 에이전트가 먼저 인사할지 지정합니다. |
+| `max_duration_seconds` | 연결 후 최대 통화 시간. 10~7,200초, `0`은 제한 해제. |
+| `begin_message_delay_ms` | 발신 전화가 연결된 뒤 첫 인사까지 기다리는 시간. `greeting = true`일 때 적용되며 0~5,000ms를 지정합니다. |
+| `outbound_prewarm` | 발신 전화에 상대가 응답하기 전에 첫 인사를 준비할지 지정합니다. 신규 에이전트 기본값은 `true`. |
 | `configuration` | [모델 내장 음성](#모델-내장-음성), [지식 검색](#지식-검색) |
 | `transfer` | [상담원 전환](#상담원-전환) |
 | `idle` | [무응답 처리](#무응답-처리) |
+
+통화 설정을 생략하면 현재 값을 따릅니다. 신규 에이전트는 최대 시간 제한 없이 대기 시간 0ms로 시작합니다.
 
 ## 모델 내장 음성
 
