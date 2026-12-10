@@ -25,11 +25,15 @@ resource "koreaaitel_agent_knowledge_document" "refund" {
 
 `name` 또는 `agent_id` 중 하나를 지정합니다.
 
-- `name` 에이전트의 정확한 이름입니다. 같은 이름이 여러 개면 `agent_id`를 지정하세요.
-- `agent_id` 에이전트 ID입니다.
+| 인자 | 설명 |
+| --- | --- |
+| `name` | 에이전트의 정확한 이름. 같은 이름이 여러 개면 `agent_id`를 지정하세요. |
+| `agent_id` | 에이전트 ID. |
 
 ## 출력 속성
 
-- `agent_id` 조회한 에이전트의 ID입니다.
-- `name` 조회한 에이전트의 이름입니다.
-- `account_id` 에이전트를 보유한 계정 ID입니다.
+| 속성 | 설명 |
+| --- | --- |
+| `agent_id` | 조회한 에이전트의 ID. |
+| `name` | 조회한 에이전트의 이름. |
+| `account_id` | 에이전트를 보유한 계정 ID. |
