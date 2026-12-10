@@ -220,6 +220,8 @@ type agentAPIFixture struct {
 	rejectTransfer      bool
 	idle                map[string]any
 	idleWrites          int
+	callSettings        testAgentCallSettings
+	callSettingsWrites  int
 }
 
 func newAgentScenario(t *testing.T, loseCreateResponse bool) (*agentAPIFixture, *terraformWorkspace) {
@@ -285,6 +287,7 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	switch req.Method {
 	case http.MethodPost, http.MethodPatch:
 		var changes struct {
+			testAgentCallSettings
 			Name          *string         `json:"name"`
 			Instructions  *string         `json:"instructions"`
 			Greeting      *bool           `json:"greeting"`
@@ -307,6 +310,7 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 			f.configuration = json.RawMessage(defaultTestAgentConfiguration)
 			f.transfer = defaultTestAgentTransfer()
 			f.idle = map[string]any{"enabled": false, "timeout": float64(8), "prompt": "여보세요?", "maxNudges": float64(1)}
+			f.callSettings = defaultTestAgentCallSettings()
 		}
 		if changes.Name != nil {
 			f.record.Name = strings.TrimSpace(*changes.Name)
@@ -327,6 +331,7 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 			f.idleWrites++
 		}
+		f.applyTestCallSettings(changes.testAgentCallSettings)
 		if creating && f.loseCreateResponse {
 			w.WriteHeader(http.StatusBadGateway)
 			return
@@ -357,7 +362,8 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	json.NewEncoder(w).Encode(struct {
 		testAgentRecord
+		testAgentCallSettings
 		Configuration json.RawMessage `json:"configuration,omitempty"`
 		Idle          map[string]any  `json:"idle,omitempty"`
-	}{f.record, f.configuration, f.idle})
+	}{f.record, f.callSettings, f.configuration, f.idle})
 }
