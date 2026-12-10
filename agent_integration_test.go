@@ -218,6 +218,8 @@ type agentAPIFixture struct {
 	transfer            map[string]any
 	transferWrites      int
 	rejectTransfer      bool
+	idle                map[string]any
+	idleWrites          int
 }
 
 func newAgentScenario(t *testing.T, loseCreateResponse bool) (*agentAPIFixture, *terraformWorkspace) {
@@ -287,6 +289,7 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 			Instructions  *string         `json:"instructions"`
 			Greeting      *bool           `json:"greeting"`
 			Configuration json.RawMessage `json:"configuration"`
+			Idle          map[string]any  `json:"idle"`
 		}
 		decoder := json.NewDecoder(req.Body)
 		decoder.DisallowUnknownFields()
@@ -303,6 +306,7 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 			f.record = testAgentRecord{AgentID: testAgentID, Instructions: "기본 지침", Greeting: true}
 			f.configuration = json.RawMessage(defaultTestAgentConfiguration)
 			f.transfer = defaultTestAgentTransfer()
+			f.idle = map[string]any{"enabled": false, "timeout": float64(8), "prompt": "여보세요?", "maxNudges": float64(1)}
 		}
 		if changes.Name != nil {
 			f.record.Name = strings.TrimSpace(*changes.Name)
@@ -316,6 +320,12 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		if changes.Configuration != nil {
 			f.configuration = changes.Configuration
 			f.configurationWrites++
+		}
+		if changes.Idle != nil {
+			for name, value := range changes.Idle {
+				f.idle[name] = value
+			}
+			f.idleWrites++
 		}
 		if creating && f.loseCreateResponse {
 			w.WriteHeader(http.StatusBadGateway)
@@ -338,6 +348,7 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		f.record = testAgentRecord{}
 		f.configuration = nil
 		f.transfer = nil
+		f.idle = nil
 		w.WriteHeader(http.StatusNoContent)
 		return
 	default:
@@ -347,5 +358,6 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	json.NewEncoder(w).Encode(struct {
 		testAgentRecord
 		Configuration json.RawMessage `json:"configuration,omitempty"`
-	}{f.record, f.configuration})
+		Idle          map[string]any  `json:"idle,omitempty"`
+	}{f.record, f.configuration, f.idle})
 }
