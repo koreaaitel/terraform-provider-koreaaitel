@@ -34,6 +34,7 @@ type agentModel struct {
 	Greeting      types.Bool   `tfsdk:"greeting"`
 	Configuration types.Object `tfsdk:"configuration"`
 	Transfer      types.Object `tfsdk:"transfer"`
+	Idle          types.Object `tfsdk:"idle"`
 }
 
 type agentFields struct {
@@ -44,13 +45,15 @@ type agentFields struct {
 
 type agentSettings struct {
 	agentFields
-	Configuration *json.RawMessage `json:"configuration,omitempty"`
+	Configuration *json.RawMessage   `json:"configuration,omitempty"`
+	Idle          *agentIdleSettings `json:"idle,omitempty"`
 }
 
 type agentRecord struct {
 	AgentID string `json:"agentId"`
 	agentFields
-	Configuration json.RawMessage `json:"configuration"`
+	Configuration json.RawMessage    `json:"configuration"`
+	Idle          *agentIdleSettings `json:"idle"`
 	settings      agentRuntimeConfiguration
 }
 
@@ -90,6 +93,7 @@ func (*agentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 			},
 			"configuration": agentConfigurationSchema(),
 			"transfer":      agentTransferSchema(),
+			"idle":          agentIdleSchema(),
 		},
 	}
 }
@@ -122,6 +126,7 @@ func (*agentResource) ValidateConfig(ctx context.Context, req resource.ValidateC
 	}
 	validateAgentConfiguration(config.Configuration, &resp.Diagnostics)
 	validateAgentTransfer(config.Transfer, &resp.Diagnostics)
+	validateAgentIdle(config.Idle, &resp.Diagnostics)
 }
 
 func (*agentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -138,6 +143,11 @@ func (*agentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("transfer"), &transfer)...)
 		if !resp.Diagnostics.HasError() {
 			validateAgentTransfer(transfer, &resp.Diagnostics)
+		}
+		var idle types.Object
+		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("idle"), &idle)...)
+		if !resp.Diagnostics.HasError() {
+			validateAgentIdle(idle, &resp.Diagnostics)
 		}
 	}
 }
@@ -238,6 +248,10 @@ func (r *agentResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		resp.Diagnostics.AddError("에이전트를 조회하지 못했습니다.", err.Error())
 		return
 	}
+	if !state.Idle.IsNull() && record.Idle == nil {
+		resp.Diagnostics.AddAttributeError(path.Root("idle"), "무응답 처리 설정을 조회하지 못했습니다.", "API 응답에서 무응답 처리 설정을 확인하지 못했습니다.")
+		return
+	}
 	state.readAgent(record)
 	if !state.Transfer.IsNull() {
 		transfer, err := r.client.requestAgentTransfer(ctx, http.MethodGet, record.AgentID, nil)
@@ -336,6 +350,7 @@ func (r *agentResource) ImportState(ctx context.Context, req resource.ImportStat
 		AccountID:     types.StringValue(accountID),
 		Configuration: types.ObjectNull(agentConfigurationTypes),
 		Transfer:      types.ObjectNull(agentTransferTypes),
+		Idle:          types.ObjectNull(agentIdleTypes),
 	}
 	state.readAgent(record)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -351,6 +366,9 @@ func (m *agentModel) readAgent(record agentRecord) {
 	if !m.Configuration.IsNull() {
 		m.Configuration = record.settings.stateValue(m.Configuration)
 	}
+	if !m.Idle.IsNull() && record.Idle != nil {
+		m.Idle = record.Idle.stateValue(m.Idle)
+	}
 }
 
 func (m agentModel) changesFrom(previous agentModel) agentSettings {
@@ -362,6 +380,9 @@ func (m agentModel) changesFrom(previous agentModel) agentSettings {
 		changes.Instructions = m.Instructions.ValueStringPointer()
 	}
 	changes.Greeting = changedBool(m.Greeting, previous.Greeting)
+	if !m.Idle.IsNull() && !m.Idle.Equal(previous.Idle) {
+		changes.Idle = idleSettingsFromConfig(m.Idle)
+	}
 	return changes
 }
 
@@ -414,6 +435,9 @@ func (c *client) requestAgent(ctx context.Context, method, id string, changes *a
 				return agentRecord{}, errors.New("API 응답의 지식 검색 설정이 요청과 다릅니다.")
 			}
 		}
+	}
+	if changes != nil && changes.Idle != nil && !changes.Idle.matches(record.Idle) {
+		return agentRecord{}, errors.New("API 응답의 무응답 처리 설정이 요청과 다릅니다.")
 	}
 	return record, nil
 }
