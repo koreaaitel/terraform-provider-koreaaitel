@@ -87,8 +87,9 @@ type agentKnowledgeConfiguration struct {
 
 func agentConfigurationSchema() schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
-		Optional:    true,
-		Description: "모델 내장 음성, 기본 언어와 지식 검색 설정입니다. 생략한 설정은 현재 값을 유지합니다.",
+		Optional:           true,
+		DeprecationMessage: "configuration은 다음 메이저 버전에서 제거됩니다. 엔진 블록(openai_realtime, openai_live 등)과 language, knowledge를 사용하세요.",
+		Description:        "모델 내장 음성, 기본 언어와 지식 검색 설정입니다. 생략한 설정은 현재 값을 유지합니다. 엔진 블록으로 대체되었습니다.",
 		Attributes: map[string]schema.Attribute{
 			"output_mode": schema.StringAttribute{
 				Optional:    true,

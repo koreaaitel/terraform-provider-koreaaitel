@@ -268,6 +268,10 @@ func (f *agentAPIFixture) requireConfiguration(t *testing.T, want string, writes
 }
 
 func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.URL.Path == agentsPath+"/voices" {
+		serveTestAgentVoices(w, req)
+		return
+	}
 	if req.URL.Path == agentsPath+"/"+testAgentID+"/transfer" {
 		f.serveTransfer(w, req)
 		return
