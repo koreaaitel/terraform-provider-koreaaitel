@@ -1,7 +1,8 @@
 terraform {
   required_providers {
     koreaaitel = {
-      source = "koreaaitel/koreaaitel"
+      source  = "koreaaitel/koreaaitel"
+      version = "~> 0.4.0"
     }
   }
 }
@@ -9,9 +10,7 @@ terraform {
 resource "koreaaitel_agent" "support" {
   name = "지식 문서 예제"
 
-  configuration = {
-    knowledge = { enabled = true }
-  }
+  knowledge = { enabled = true }
 }
 
 resource "koreaaitel_agent_knowledge_document" "pickup" {
