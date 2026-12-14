@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
 	"unicode/utf16"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -35,9 +37,18 @@ type agentModel struct {
 	Configuration       types.Object `tfsdk:"configuration"`
 	Transfer            types.Object `tfsdk:"transfer"`
 	Idle                types.Object `tfsdk:"idle"`
+	LiveEvents          types.Object `tfsdk:"live_events"`
 	MaxDurationSeconds  types.Int64  `tfsdk:"max_duration_seconds"`
 	BeginMessageDelayMs types.Int64  `tfsdk:"begin_message_delay_ms"`
 	OutboundPrewarm     types.Bool   `tfsdk:"outbound_prewarm"`
+	Language            types.String `tfsdk:"language"`
+	Knowledge           types.Object `tfsdk:"knowledge"`
+	OpenAIRealtime      types.Object `tfsdk:"openai_realtime"`
+	OpenAILive          types.Object `tfsdk:"openai_live"`
+	XAIRealtime         types.Object `tfsdk:"xai_realtime"`
+	ElevenLabsRealtime  types.Object `tfsdk:"elevenlabs_realtime"`
+	ElevenLabsAgent     types.Object `tfsdk:"elevenlabs_agent"`
+	Pipeline            types.Object `tfsdk:"pipeline"`
 }
 
 type agentFields struct {
@@ -51,6 +62,7 @@ type agentSettings struct {
 	agentCallSettings
 	Configuration *json.RawMessage   `json:"configuration,omitempty"`
 	Idle          *agentIdleSettings `json:"idle,omitempty"`
+	LiveEvents    *agentLiveEvents   `json:"liveEvents,omitempty"`
 }
 
 type agentRecord struct {
@@ -59,6 +71,7 @@ type agentRecord struct {
 	agentCallSettings
 	Configuration json.RawMessage    `json:"configuration"`
 	Idle          *agentIdleSettings `json:"idle"`
+	LiveEvents    *agentLiveEvents   `json:"liveEvents"`
 	settings      agentRuntimeConfiguration
 }
 
@@ -67,51 +80,54 @@ func (*agentResource) Metadata(_ context.Context, req resource.MetadataRequest, 
 }
 
 func (*agentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	attributes := agentRuntimeSchemas()
+	maps.Copy(attributes, map[string]schema.Attribute{
+		"account_id": schema.StringAttribute{
+			Computed:      true,
+			Description:   "에이전트를 보유한 계정 ID입니다.",
+			PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"agent_id": schema.StringAttribute{
+			Computed:      true,
+			Description:   "에이전트 ID입니다. 번호의 착신 대상으로 지정할 수 있습니다.",
+			PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"name": schema.StringAttribute{
+			Required:    true,
+			Description: "에이전트 이름입니다. 최대 80자입니다.",
+		},
+		"instructions": schema.StringAttribute{
+			Optional:      true,
+			Computed:      true,
+			Description:   "에이전트 지침입니다. 최대 16,000자입니다.",
+			PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"greeting": schema.BoolAttribute{
+			Optional:      true,
+			Computed:      true,
+			Description:   "통화가 연결되면 에이전트가 먼저 인사할지 지정합니다.",
+			PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+		},
+		"max_duration_seconds": schema.Int64Attribute{
+			Optional:    true,
+			Description: "통화 연결부터 종료까지의 최대 시간입니다. 10~7,200초를 지정합니다. 0은 제한을 해제합니다.",
+		},
+		"begin_message_delay_ms": schema.Int64Attribute{
+			Optional:    true,
+			Description: "발신 통화가 연결된 뒤 첫 인사 전 대기 시간입니다. 0~5,000밀리초를 지정합니다.",
+		},
+		"outbound_prewarm": schema.BoolAttribute{
+			Optional:    true,
+			Description: "발신 통화에 상대가 응답하기 전에 첫 인사를 준비합니다.",
+		},
+		"configuration": agentConfigurationSchema(),
+		"transfer":      agentTransferSchema(),
+		"idle":          agentIdleSchema(),
+		"live_events":   agentLiveEventsSchema(),
+	})
 	resp.Schema = schema.Schema{
 		Description: "한국AI통신 음성 에이전트를 관리합니다.",
-		Attributes: map[string]schema.Attribute{
-			"account_id": schema.StringAttribute{
-				Computed:      true,
-				Description:   "에이전트를 보유한 계정 ID입니다.",
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
-			"agent_id": schema.StringAttribute{
-				Computed:      true,
-				Description:   "에이전트 ID입니다. 번호의 착신 대상으로 지정할 수 있습니다.",
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
-			"name": schema.StringAttribute{
-				Required:    true,
-				Description: "에이전트 이름입니다. 최대 80자입니다.",
-			},
-			"instructions": schema.StringAttribute{
-				Optional:      true,
-				Computed:      true,
-				Description:   "에이전트 지침입니다. 최대 16,000자입니다.",
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
-			"greeting": schema.BoolAttribute{
-				Optional:      true,
-				Computed:      true,
-				Description:   "통화가 연결되면 에이전트가 먼저 인사할지 지정합니다.",
-				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
-			},
-			"max_duration_seconds": schema.Int64Attribute{
-				Optional:    true,
-				Description: "통화 연결부터 종료까지의 최대 시간입니다. 10~7,200초를 지정합니다. 0은 제한을 해제합니다.",
-			},
-			"begin_message_delay_ms": schema.Int64Attribute{
-				Optional:    true,
-				Description: "발신 통화가 연결된 뒤 첫 인사 전 대기 시간입니다. 0~5,000밀리초를 지정합니다.",
-			},
-			"outbound_prewarm": schema.BoolAttribute{
-				Optional:    true,
-				Description: "발신 통화에 상대가 응답하기 전에 첫 인사를 준비합니다.",
-			},
-			"configuration": agentConfigurationSchema(),
-			"transfer":      agentTransferSchema(),
-			"idle":          agentIdleSchema(),
-		},
+		Attributes:  attributes,
 	}
 }
 
@@ -142,8 +158,10 @@ func (*agentResource) ValidateConfig(ctx context.Context, req resource.ValidateC
 		resp.Diagnostics.AddAttributeError(path.Root("instructions"), "에이전트 지침이 너무 깁니다.", "지침은 최대 16,000자로 입력하세요.")
 	}
 	validateAgentConfiguration(config.Configuration, &resp.Diagnostics)
+	config.validateAgentRuntime(&resp.Diagnostics)
 	validateAgentTransfer(config.Transfer, &resp.Diagnostics)
 	validateAgentIdle(config.Idle, &resp.Diagnostics)
+	agentLiveEventsFromConfig(config.LiveEvents, &resp.Diagnostics)
 	config.validateCallSettings(&resp.Diagnostics)
 }
 
@@ -167,6 +185,9 @@ func (*agentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 		}
 		validateAgentTransfer(plan.Transfer, &resp.Diagnostics)
 		validateAgentIdle(plan.Idle, &resp.Diagnostics)
+		validateAgentConfiguration(plan.Configuration, &resp.Diagnostics)
+		plan.validateAgentRuntime(&resp.Diagnostics)
+		agentLiveEventsFromConfig(plan.LiveEvents, &resp.Diagnostics)
 		plan.validateCallSettings(&resp.Diagnostics)
 	}
 }
@@ -178,9 +199,16 @@ func (r *agentResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 	plan.AccountID = types.StringValue(r.client.accountID)
-	changes := plan.changesFrom(agentModel{})
+	changes := plan.changesFrom(agentModel{}, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	if err := setAgentConfiguration(plan.Configuration, nil, &changes); err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("configuration"), "에이전트 실행 설정을 적용하지 못했습니다.", err.Error())
+		return
+	}
+	if err := plan.setRuntimeChanges(nil, &changes); err != nil {
+		resp.Diagnostics.AddError("에이전트 실행 설정을 적용하지 못했습니다.", err.Error())
 		return
 	}
 	record, err := r.client.requestAgent(ctx, http.MethodPost, "", &changes)
@@ -189,10 +217,10 @@ func (r *agentResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 	if err == nil {
-		if changes.Configuration == nil && !agentKnowledgeEnabled(plan.Configuration).IsNull() {
-			configured, err := r.configureCreatedAgent(ctx, record, plan.Configuration)
+		if changes.Configuration == nil && (!plan.Configuration.IsNull() || plan.managesRuntime()) {
+			configured, err := r.configureCreatedAgent(ctx, record, plan)
 			if err != nil {
-				resp.Diagnostics.AddAttributeError(path.Root("configuration").AtName("knowledge"), "지식 검색을 적용하지 못했습니다.", err.Error())
+				resp.Diagnostics.AddAttributeError(path.Root("configuration"), "에이전트 실행 설정을 적용하지 못했습니다.", err.Error())
 				if r.rollbackAgentCreate(ctx, record.AgentID, resp) {
 					return
 				}
@@ -227,9 +255,13 @@ func (r *agentResource) Create(ctx context.Context, req resource.CreateRequest, 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-func (r *agentResource) configureCreatedAgent(ctx context.Context, record agentRecord, plan types.Object) (agentRecord, error) {
+func (r *agentResource) configureCreatedAgent(ctx context.Context, record agentRecord, plan agentModel) (agentRecord, error) {
 	var changes agentSettings
-	if err := setAgentConfiguration(plan, &record, &changes); err != nil || changes.Configuration == nil {
+	err := setAgentConfiguration(plan.Configuration, &record, &changes)
+	if err == nil && plan.managesRuntime() {
+		err = plan.setRuntimeChanges(&record, &changes)
+	}
+	if err != nil || changes.Configuration == nil {
 		return record, err
 	}
 	return r.client.requestAgent(ctx, http.MethodPatch, record.AgentID, &changes)
@@ -271,6 +303,10 @@ func (r *agentResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		resp.Diagnostics.AddAttributeError(path.Root("idle"), "무응답 처리 설정을 조회하지 못했습니다.", "API 응답에서 무응답 처리 설정을 확인하지 못했습니다.")
 		return
 	}
+	if !state.LiveEvents.IsNull() && record.LiveEvents == nil {
+		resp.Diagnostics.AddAttributeError(path.Root("live_events"), "통화 중 이벤트 설정을 조회하지 못했습니다.", "API 응답에서 통화 중 이벤트 설정을 확인하지 못했습니다.")
+		return
+	}
 	state.readAgent(record)
 	if !state.Transfer.IsNull() {
 		transfer, err := r.client.requestAgentTransfer(ctx, http.MethodGet, record.AgentID, nil)
@@ -298,7 +334,10 @@ func (r *agentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		resp.Diagnostics.AddError("에이전트 생성 결과를 확인해야 합니다.", pendingAgentHelp)
 		return
 	}
-	changes := plan.changesFrom(state)
+	changes := plan.changesFrom(state, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	if !plan.Configuration.IsNull() && !plan.Configuration.Equal(state.Configuration) {
 		current, err := r.client.requestAgent(ctx, http.MethodGet, state.AgentID.ValueString(), nil)
 		if err == nil {
@@ -306,6 +345,16 @@ func (r *agentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		}
 		if err != nil {
 			resp.Diagnostics.AddAttributeError(path.Root("configuration"), "에이전트 실행 설정을 적용하지 못했습니다.", err.Error())
+			return
+		}
+	}
+	if plan.managesRuntime() && !plan.runtimeEqual(state) {
+		current, err := r.client.requestAgent(ctx, http.MethodGet, state.AgentID.ValueString(), nil)
+		if err == nil {
+			err = plan.setRuntimeChanges(&current, &changes)
+		}
+		if err != nil {
+			resp.Diagnostics.AddError("에이전트 실행 설정을 적용하지 못했습니다.", err.Error())
 			return
 		}
 	}
@@ -370,7 +419,9 @@ func (r *agentResource) ImportState(ctx context.Context, req resource.ImportStat
 		Configuration: types.ObjectNull(agentConfigurationTypes),
 		Transfer:      types.ObjectNull(agentTransferTypes),
 		Idle:          types.ObjectNull(agentIdleTypes),
+		LiveEvents:    types.ObjectNull(agentLiveEventsTypes),
 	}
+	state.setNullEngines()
 	state.readAgent(record)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
@@ -386,12 +437,19 @@ func (m *agentModel) readAgent(record agentRecord) {
 	if !m.Configuration.IsNull() {
 		m.Configuration = record.settings.stateValue(m.Configuration)
 	}
+	if m.managesRuntime() {
+		configuration, _ := parseConfigurationMap(record.Configuration)
+		m.readRuntime(configuration)
+	}
 	if !m.Idle.IsNull() && record.Idle != nil {
 		m.Idle = record.Idle.stateValue(m.Idle)
 	}
+	if !m.LiveEvents.IsNull() && record.LiveEvents != nil {
+		m.LiveEvents = record.LiveEvents.stateValue()
+	}
 }
 
-func (m agentModel) changesFrom(previous agentModel) agentSettings {
+func (m agentModel) changesFrom(previous agentModel, diags *diag.Diagnostics) agentSettings {
 	var changes agentSettings
 	if name := trimAPIWhitespace(m.Name.ValueString()); name != trimAPIWhitespace(previous.Name.ValueString()) {
 		changes.Name = &name
@@ -403,6 +461,12 @@ func (m agentModel) changesFrom(previous agentModel) agentSettings {
 	changes.agentCallSettings = m.changedCallSettings(previous)
 	if !m.Idle.IsNull() && !m.Idle.Equal(previous.Idle) {
 		changes.Idle = idleSettingsFromConfig(m.Idle)
+	}
+	if !m.LiveEvents.IsNull() && !m.LiveEvents.Equal(previous.LiveEvents) {
+		changes.LiveEvents = agentLiveEventsFromConfig(m.LiveEvents, diags)
+		if changes.LiveEvents == nil && !diags.HasError() {
+			diags.AddAttributeError(path.Root("live_events"), "통화 중 이벤트 설정을 적용하지 못했습니다.", "수집할 이벤트 값을 확인하세요.")
+		}
 	}
 	return changes
 }
@@ -447,7 +511,9 @@ func (c *client) requestAgent(ctx context.Context, method, id string, changes *a
 	}
 	if changes != nil && changes.Configuration != nil {
 		var requested agentRuntimeConfiguration
-		if err := json.Unmarshal(*changes.Configuration, &requested); err != nil || requested.agentVoiceConfiguration != record.settings.agentVoiceConfiguration {
+		if err := json.Unmarshal(*changes.Configuration, &requested); err != nil ||
+			requested.agentVoiceConfiguration != record.settings.agentVoiceConfiguration ||
+			(requested.Language != "" && requested.Language != record.settings.Language) {
 			return agentRecord{}, errors.New("API 응답의 에이전트 실행 설정이 요청과 다릅니다.")
 		}
 		if requested.Knowledge != nil {
@@ -459,6 +525,9 @@ func (c *client) requestAgent(ctx context.Context, method, id string, changes *a
 	}
 	if changes != nil && changes.Idle != nil && !changes.Idle.matches(record.Idle) {
 		return agentRecord{}, errors.New("API 응답의 무응답 처리 설정이 요청과 다릅니다.")
+	}
+	if changes != nil && changes.LiveEvents != nil && !changes.LiveEvents.matches(record.LiveEvents) {
+		return agentRecord{}, errors.New("API 응답의 통화 중 이벤트 설정이 요청과 다릅니다.")
 	}
 	if changes != nil && !changes.agentCallSettings.matches(record.agentCallSettings) {
 		return agentRecord{}, errors.New("API 응답의 에이전트 통화 설정이 요청과 다릅니다.")

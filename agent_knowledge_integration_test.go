@@ -74,7 +74,7 @@ func TestAgentKnowledgeCreateRetry(t *testing.T) {
 	api.mu.Unlock()
 	tf.writeConfig(agentKnowledgeConfig(true))
 	out, err := tf.apply()
-	tf.requireFailure(out, err, "지식 검색을 적용하지 못했습니다.")
+	tf.requireFailure(out, err, "에이전트 실행 설정을 적용하지 못했습니다.")
 	api.requireAgent(t, testAgentRecord{})
 
 	api.mu.Lock()

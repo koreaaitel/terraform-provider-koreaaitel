@@ -109,5 +109,6 @@ func (*koreaaitelProvider) Resources(_ context.Context) []func() resource.Resour
 func (*koreaaitelProvider) DataSources(_ context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		func() datasource.DataSource { return &agentDataSource{} },
+		func() datasource.DataSource { return &agentVoiceDataSource{} },
 	}
 }

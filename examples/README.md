@@ -22,6 +22,10 @@ terraform apply
 
 발급된 번호는 `terraform apply` 출력에서 확인합니다. [번호 설정](../docs/resources/phone_number.md)
 
+## ElevenLabs 에이전트
+
+ElevenLabs 에이전트 엔진으로 상담 에이전트를 만들고 새 070 번호에 연결합니다. [main.tf](elevenlabs-agent/main.tf) · [엔진 설정](../docs/resources/agent.md#엔진)
+
 ## 콜 플로우
 
 안내 후 종료하는 콜 플로우를 만들려면 두 파일을 같은 디렉터리에 저장하고 `terraform init`, `terraform apply`를 실행합니다. [main.tf](call-flow/main.tf) · [call-flow.json](call-flow/call-flow.json)
