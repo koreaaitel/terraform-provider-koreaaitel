@@ -7,9 +7,9 @@ terraform {
   }
 }
 
-data "koreaaitel_agent_voice" "suah" {
+data "koreaaitel_agent_voice" "anna" {
   voice_provider = "elevenlabs"
-  name           = "한수아"
+  name           = "Anna Kim - Tender, Calm and Clear"
 }
 
 resource "koreaaitel_agent" "support" {
@@ -19,7 +19,7 @@ resource "koreaaitel_agent" "support" {
 
   elevenlabs_agent = {
     llm           = "deepseek-v41-flash"
-    voice         = data.koreaaitel_agent_voice.suah.id
+    voice         = data.koreaaitel_agent_voice.anna.id
     first_message = "안녕하세요, 고객센터입니다. 무엇을 도와드릴까요?"
   }
 

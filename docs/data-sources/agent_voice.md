@@ -10,9 +10,9 @@ description: 에이전트에 쓸 수 있는 음성을 이름으로 찾습니다.
 ## 사용 예제
 
 ```hcl
-data "koreaaitel_agent_voice" "suah" {
+data "koreaaitel_agent_voice" "anna" {
   voice_provider = "elevenlabs"
-  name           = "한수아"
+  name           = "Anna Kim - Tender, Calm and Clear"
 }
 
 resource "koreaaitel_agent" "support" {
@@ -20,7 +20,7 @@ resource "koreaaitel_agent" "support" {
 
   elevenlabs_agent = {
     llm   = "deepseek-v41-flash"
-    voice = data.koreaaitel_agent_voice.suah.id
+    voice = data.koreaaitel_agent_voice.anna.id
   }
 }
 ```
@@ -32,7 +32,7 @@ resource "koreaaitel_agent" "support" {
 | `voice_provider` | 필수. `elevenlabs`, `cartesia`, `google`, `typecast`. |
 | `name` | 필수. 음성의 정확한 이름. 같은 이름이 여러 개면 오류가 나므로 음성 ID를 직접 지정하세요. |
 
-ElevenLabs는 기본 제공 음성과 계정에서 복제한 음성만 찾습니다. Typecast는 전체 목록을 이름으로 검색합니다.
+ElevenLabs는 기본 제공 음성(`Han - Conversational`, `Anna Kim - Tender, Calm and Clear`, `Rosa Oh - Calm, Polished and Measured`)과 계정에서 복제한 음성만 찾습니다. Typecast는 전체 목록을 이름으로 검색합니다.
 
 ## 출력 속성
 

@@ -58,7 +58,7 @@ resource "koreaaitel_phone_number" "support" {
 
 엔진을 그대로 두고 일부 값만 생략하면 생략한 값은 현재 설정을 유지합니다. 다른 엔진으로 바꾸면 `language`와 `knowledge`를 뺀 실행 설정이 새 블록의 값으로 바뀝니다. 엔진 블록을 지우면 Terraform이 엔진을 관리하지 않고 현재 설정을 그대로 둡니다. 엔진 블록 없이 만든 에이전트는 GPT Realtime Mini와 Cartesia 기본 음성을 사용합니다.
 
-음성 ID는 [koreaaitel_agent_voice 데이터 소스](https://github.com/koreaaitel/terraform-provider-koreaaitel/blob/main/docs/data-sources/agent_voice.md)로 이름에서 찾을 수 있습니다.
+아래 예제의 `data.koreaaitel_agent_voice.anna`는 ElevenLabs 기본 음성 `Anna Kim - Tender, Calm and Clear`를 찾은 데이터 소스입니다. 음성 ID는 [koreaaitel_agent_voice 데이터 소스](https://github.com/koreaaitel/terraform-provider-koreaaitel/blob/main/docs/data-sources/agent_voice.md)로 이름에서 찾을 수 있습니다.
 
 ### openai_realtime
 
@@ -80,7 +80,7 @@ resource "koreaaitel_agent" "realtime_tts" {
     tts = {
       provider = "elevenlabs"
       model    = "eleven_v4_turbo"
-      voice    = data.koreaaitel_agent_voice.suah.id
+      voice    = data.koreaaitel_agent_voice.anna.id
     }
   }
 }
@@ -128,7 +128,7 @@ xai_realtime = {
 ```hcl
 elevenlabs_realtime = {
   model = "eleven_realtime_v1_max"
-  voice = data.koreaaitel_agent_voice.suah.id
+  voice = data.koreaaitel_agent_voice.anna.id
 }
 ```
 
@@ -151,7 +151,7 @@ resource "koreaaitel_agent" "support" {
 
   elevenlabs_agent = {
     llm           = "deepseek-v41-flash"
-    voice         = data.koreaaitel_agent_voice.suah.id
+    voice         = data.koreaaitel_agent_voice.anna.id
     first_message = "안녕하세요, 한국AI통신입니다."
   }
 
@@ -180,9 +180,9 @@ pipeline = {
   stt = { model = "gpt-4o-transcribe" }
   llm = { model = "gpt-5.4-mini" }
   tts = {
-    provider = "typecast"
-    model    = "ssfm-v31"
-    voice    = data.koreaaitel_agent_voice.jiwoo.id
+    provider = "elevenlabs"
+    model    = "eleven_v4_turbo"
+    voice    = data.koreaaitel_agent_voice.anna.id
   }
 }
 ```
