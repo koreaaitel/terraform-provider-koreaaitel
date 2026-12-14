@@ -23,11 +23,15 @@ var agentLLMTypes = map[string]attr.Type{
 	"voice":    types.StringType,
 }
 
-var agentKnowledgeTypes = map[string]attr.Type{"enabled": types.BoolType}
+var agentKnowledgeTypes = map[string]attr.Type{
+	"enabled": types.BoolType,
+	"top_k":   types.Int64Type,
+}
 
 var agentConfigurationTypes = map[string]attr.Type{
 	"output_mode": types.StringType,
 	"llm":         types.ObjectType{AttrTypes: agentLLMTypes},
+	"language":    types.StringType,
 	"knowledge":   types.ObjectType{AttrTypes: agentKnowledgeTypes},
 }
 
@@ -72,18 +76,19 @@ type agentVoiceLLM struct {
 
 type agentRuntimeConfiguration struct {
 	agentVoiceConfiguration
+	Language  string                       `json:"language"`
 	Knowledge *agentKnowledgeConfiguration `json:"knowledge"`
 }
 
 type agentKnowledgeConfiguration struct {
 	Enabled *bool `json:"enabled"`
-	TopK    int   `json:"topK"`
+	TopK    int64 `json:"topK"`
 }
 
 func agentConfigurationSchema() schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
 		Optional:    true,
-		Description: "모델 내장 음성과 지식 검색 설정입니다. 생략한 설정은 현재 값을 유지합니다.",
+		Description: "모델 내장 음성, 기본 언어와 지식 검색 설정입니다. 생략한 설정은 현재 값을 유지합니다.",
 		Attributes: map[string]schema.Attribute{
 			"output_mode": schema.StringAttribute{
 				Optional:    true,
@@ -98,11 +103,15 @@ func agentConfigurationSchema() schema.SingleNestedAttribute {
 					"voice":    schema.StringAttribute{Required: true, Description: "모델의 내장 음성 ID입니다."},
 				},
 			},
+			"language": schema.StringAttribute{
+				Optional: true, Description: "에이전트의 기본 언어 코드입니다. 예: ko, en.",
+			},
 			"knowledge": schema.SingleNestedAttribute{
 				Optional:    true,
 				Description: "통화 중 등록한 지식 문서의 검색 설정입니다.",
 				Attributes: map[string]schema.Attribute{
-					"enabled": schema.BoolAttribute{Required: true, Description: "통화 중 등록한 지식 문서를 검색합니다."},
+					"enabled": schema.BoolAttribute{Optional: true, Description: "통화 중 등록한 지식 문서를 검색합니다."},
+					"top_k":   schema.Int64Attribute{Optional: true, Description: "검색할 문서 조각 수입니다. 1~10이며 API 기본값은 5입니다."},
 				},
 			},
 		},
@@ -133,10 +142,6 @@ func planAgentConfiguration(ctx context.Context, req resource.ModifyPlanRequest,
 			provider = types.StringValue(selected.provider)
 		}
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, providerPath, provider)...)
-		resp.Diagnostics.Append(resp.Plan.GetAttribute(ctx, p, &planned)...)
-	}
-	if !resp.Diagnostics.HasError() {
-		validateAgentConfiguration(planned, &resp.Diagnostics)
 	}
 }
 
@@ -148,9 +153,24 @@ func validateAgentConfiguration(value types.Object, diags *diag.Diagnostics) {
 	fields := value.Attributes()
 	mode := fields["output_mode"].(types.String)
 	llm := fields["llm"].(types.Object)
+	language := fields["language"].(types.String)
+	knowledge := fields["knowledge"].(types.Object)
+	if !language.IsNull() && !language.IsUnknown() && strings.TrimSpace(language.ValueString()) == "" {
+		diags.AddAttributeError(p.AtName("language"), "에이전트 언어가 비어 있습니다.", "ko 또는 en과 같은 언어 코드를 입력하세요.")
+	}
+	if !knowledge.IsNull() && !knowledge.IsUnknown() {
+		kp := p.AtName("knowledge")
+		enabled, topK := agentKnowledgeOptions(knowledge)
+		if enabled.IsNull() && topK.IsNull() {
+			diags.AddAttributeError(kp, "지식 검색 설정이 비어 있습니다.", "enabled 또는 top_k를 입력하세요.")
+		}
+		if !topK.IsNull() && !topK.IsUnknown() && (topK.ValueInt64() < 1 || topK.ValueInt64() > 10) {
+			diags.AddAttributeError(kp.AtName("top_k"), "검색할 문서 조각 수가 올바르지 않습니다.", "1~10 사이의 정수를 입력하세요.")
+		}
+	}
 	if mode.IsNull() && llm.IsNull() {
-		if fields["knowledge"].IsNull() {
-			diags.AddAttributeError(p, "에이전트 실행 설정이 비어 있습니다.", "output_mode와 llm을 함께 지정하거나 knowledge를 지정하세요.")
+		if knowledge.IsNull() && language.IsNull() {
+			diags.AddAttributeError(p, "에이전트 실행 설정이 비어 있습니다.", "output_mode와 llm을 함께 지정하거나 language 또는 knowledge를 지정하세요.")
 		}
 		return
 	}
@@ -216,21 +236,15 @@ func (c agentVoiceConfiguration) valid() bool {
 	return ok && c.LLM.Provider == selected.provider && strings.TrimSpace(c.LLM.Model) != "" && strings.TrimSpace(c.LLM.Voice) != ""
 }
 
-func agentKnowledgeEnabled(value types.Object) types.Bool {
-	if value.IsNull() {
-		return types.BoolNull()
-	}
-	if value.IsUnknown() {
-		return types.BoolUnknown()
-	}
-	knowledge := value.Attributes()["knowledge"].(types.Object)
+func agentKnowledgeOptions(knowledge types.Object) (types.Bool, types.Int64) {
 	if knowledge.IsNull() {
-		return types.BoolNull()
+		return types.BoolNull(), types.Int64Null()
 	}
 	if knowledge.IsUnknown() {
-		return types.BoolUnknown()
+		return types.BoolUnknown(), types.Int64Unknown()
 	}
-	return knowledge.Attributes()["enabled"].(types.Bool)
+	fields := knowledge.Attributes()
+	return fields["enabled"].(types.Bool), fields["top_k"].(types.Int64)
 }
 
 func (c agentRuntimeConfiguration) stateValue(managed types.Object) types.Object {
@@ -247,15 +261,30 @@ func (c agentRuntimeConfiguration) stateValue(managed types.Object) types.Object
 			})
 		}
 	}
-	if !fields["knowledge"].IsNull() {
+	if !fields["language"].IsNull() {
+		fields["language"] = types.StringNull()
+		if c.Language != "" {
+			fields["language"] = types.StringValue(c.Language)
+		}
+	}
+	knowledge := fields["knowledge"].(types.Object)
+	if !knowledge.IsNull() {
+		enabled, topK := agentKnowledgeOptions(knowledge)
 		fields["knowledge"] = types.ObjectNull(agentKnowledgeTypes)
-		if c.Knowledge != nil && c.Knowledge.Enabled != nil {
+		if c.Knowledge != nil {
+			if !enabled.IsNull() {
+				enabled = types.BoolPointerValue(c.Knowledge.Enabled)
+			}
+			if !topK.IsNull() {
+				topK = types.Int64Value(c.Knowledge.TopK)
+			}
 			fields["knowledge"] = types.ObjectValueMust(agentKnowledgeTypes, map[string]attr.Value{
-				"enabled": types.BoolPointerValue(c.Knowledge.Enabled),
+				"enabled": enabled,
+				"top_k":   topK,
 			})
 		}
 	}
-	if fields["llm"].IsNull() && fields["knowledge"].IsNull() {
+	if fields["llm"].IsNull() && fields["language"].IsNull() && fields["knowledge"].IsNull() {
 		return types.ObjectNull(agentConfigurationTypes)
 	}
 	return types.ObjectValueMust(agentConfigurationTypes, fields)
@@ -265,16 +294,21 @@ func setAgentConfiguration(value types.Object, current *agentRecord, changes *ag
 	if value.IsNull() {
 		return nil
 	}
-	voice := parseAgentVoiceConfiguration(value)
-	knowledge := agentKnowledgeEnabled(value)
-	if knowledge.IsUnknown() {
-		return errors.New("지식 검색 사용 여부를 확인하세요.")
+	if value.IsUnknown() {
+		return errors.New("에이전트 실행 설정 값을 확인하세요.")
 	}
-	if !value.Attributes()["llm"].IsNull() && !voice.valid() {
+	fields := value.Attributes()
+	language := fields["language"].(types.String)
+	enabled, topK := agentKnowledgeOptions(fields["knowledge"].(types.Object))
+	if language.IsUnknown() || enabled.IsUnknown() || topK.IsUnknown() {
+		return errors.New("언어와 지식 검색 설정 값을 확인하세요.")
+	}
+	voice := parseAgentVoiceConfiguration(value)
+	if !fields["llm"].IsNull() && !voice.valid() {
 		return errors.New("실행 모드, 제공자, 모델 및 내장 음성을 확인하세요.")
 	}
 	if current == nil && !voice.valid() {
-		// A knowledge-only create uses the API's default voice before changing knowledge.
+		// With no managed voice, use the API's default voice and configure the agent after creation.
 		return nil
 	}
 	var previous json.RawMessage
@@ -287,9 +321,12 @@ func setAgentConfiguration(value types.Object, current *agentRecord, changes *ag
 		}
 	}
 	voiceChanged := voice.valid() && voice != previousSettings.agentVoiceConfiguration
-	knowledgeChanged := !knowledge.IsNull() && (previousSettings.Knowledge == nil ||
-		!matchesBoolOption(knowledge.ValueBoolPointer(), previousSettings.Knowledge.Enabled))
-	if !voiceChanged && !knowledgeChanged {
+	languageChanged := !language.IsNull() && language.ValueString() != previousSettings.Language
+	currentKnowledge := previousSettings.Knowledge
+	knowledgeChanged := (!enabled.IsNull() || !topK.IsNull()) && (currentKnowledge == nil ||
+		!matchesBoolOption(enabled.ValueBoolPointer(), currentKnowledge.Enabled) ||
+		(!topK.IsNull() && topK.ValueInt64() != currentKnowledge.TopK))
+	if !voiceChanged && !languageChanged && !knowledgeChanged {
 		return nil
 	}
 
@@ -302,35 +339,41 @@ func setAgentConfiguration(value types.Object, current *agentRecord, changes *ag
 			return err
 		}
 	}
-	if knowledgeChanged {
-		var err error
-		payload, err = withAgentKnowledge(payload, knowledge.ValueBoolPointer())
+	if languageChanged || knowledgeChanged {
+		configuration, err := editableAgentConfiguration(payload)
+		if err != nil {
+			return err
+		}
+		if languageChanged {
+			configuration["language"], err = json.Marshal(language.ValueString())
+			if err != nil {
+				return err
+			}
+		}
+		if knowledgeChanged {
+			disabled := false
+			knowledge := agentKnowledgeConfiguration{Enabled: &disabled, TopK: 5}
+			if currentKnowledge != nil {
+				knowledge = *currentKnowledge
+			}
+			if !enabled.IsNull() {
+				knowledge.Enabled = enabled.ValueBoolPointer()
+			}
+			if !topK.IsNull() {
+				knowledge.TopK = topK.ValueInt64()
+			}
+			configuration["knowledge"], err = json.Marshal(knowledge)
+			if err != nil {
+				return err
+			}
+		}
+		payload, err = json.Marshal(configuration)
 		if err != nil {
 			return err
 		}
 	}
 	changes.Configuration = &payload
 	return nil
-}
-
-func withAgentKnowledge(payload json.RawMessage, enabled *bool) (json.RawMessage, error) {
-	configuration, err := editableAgentConfiguration(payload)
-	if err != nil {
-		return nil, err
-	}
-	// The API requires topK when knowledge is sent. Use the API default if it was absent.
-	knowledge := agentKnowledgeConfiguration{TopK: 5}
-	if previous := configuration["knowledge"]; previous != nil {
-		if err := json.Unmarshal(previous, &knowledge); err != nil {
-			return nil, err
-		}
-	}
-	knowledge.Enabled = enabled
-	configuration["knowledge"], err = json.Marshal(knowledge)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(configuration)
 }
 
 func editableAgentConfiguration(payload json.RawMessage) (map[string]json.RawMessage, error) {

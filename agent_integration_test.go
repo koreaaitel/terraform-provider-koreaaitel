@@ -206,6 +206,10 @@ type testAgentRecord struct {
 	Greeting     bool   `json:"greeting"`
 }
 
+type testAgentLiveEvents struct {
+	Events []string `json:"events"`
+}
+
 type agentAPIFixture struct {
 	mu                  sync.Mutex
 	numbers             *numberAPIFixture
@@ -220,6 +224,7 @@ type agentAPIFixture struct {
 	rejectTransfer      bool
 	idle                map[string]any
 	idleWrites          int
+	liveEvents          *testAgentLiveEvents
 	callSettings        testAgentCallSettings
 	callSettingsWrites  int
 }
@@ -288,11 +293,12 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	case http.MethodPost, http.MethodPatch:
 		var changes struct {
 			testAgentCallSettings
-			Name          *string         `json:"name"`
-			Instructions  *string         `json:"instructions"`
-			Greeting      *bool           `json:"greeting"`
-			Configuration json.RawMessage `json:"configuration"`
-			Idle          map[string]any  `json:"idle"`
+			Name          *string              `json:"name"`
+			Instructions  *string              `json:"instructions"`
+			Greeting      *bool                `json:"greeting"`
+			Configuration json.RawMessage      `json:"configuration"`
+			Idle          map[string]any       `json:"idle"`
+			LiveEvents    *testAgentLiveEvents `json:"liveEvents"`
 		}
 		decoder := json.NewDecoder(req.Body)
 		decoder.DisallowUnknownFields()
@@ -331,6 +337,9 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 			f.idleWrites++
 		}
+		if changes.LiveEvents != nil {
+			f.liveEvents = changes.LiveEvents
+		}
 		f.applyTestCallSettings(changes.testAgentCallSettings)
 		if creating && f.loseCreateResponse {
 			w.WriteHeader(http.StatusBadGateway)
@@ -354,6 +363,7 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		f.configuration = nil
 		f.transfer = nil
 		f.idle = nil
+		f.liveEvents = nil
 		w.WriteHeader(http.StatusNoContent)
 		return
 	default:
@@ -363,7 +373,8 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	json.NewEncoder(w).Encode(struct {
 		testAgentRecord
 		testAgentCallSettings
-		Configuration json.RawMessage `json:"configuration,omitempty"`
-		Idle          map[string]any  `json:"idle,omitempty"`
-	}{f.record, f.callSettings, f.configuration, f.idle})
+		Configuration json.RawMessage      `json:"configuration,omitempty"`
+		Idle          map[string]any       `json:"idle,omitempty"`
+		LiveEvents    *testAgentLiveEvents `json:"liveEvents,omitempty"`
+	}{f.record, f.callSettings, f.configuration, f.idle, f.liveEvents})
 }

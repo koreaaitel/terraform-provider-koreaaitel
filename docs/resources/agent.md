@@ -33,7 +33,8 @@ resource "koreaaitel_phone_number" "support" {
 | `max_duration_seconds` | 연결 후 최대 통화 시간. 10~7,200초, `0`은 제한 해제. |
 | `begin_message_delay_ms` | 발신 전화가 연결된 뒤 첫 인사까지 기다리는 시간. `greeting = true`일 때 적용되며 0~5,000ms를 지정합니다. |
 | `outbound_prewarm` | 발신 전화에 상대가 응답하기 전에 첫 인사를 준비할지 지정합니다. 신규 에이전트 기본값은 `true`. |
-| `configuration` | [모델 내장 음성](#모델-내장-음성), [지식 검색](#지식-검색) |
+| `configuration` | [모델 내장 음성과 기본 언어](#모델-내장-음성), [지식 검색](#지식-검색) |
+| `live_events` | [통화 중 이벤트](#통화-중-이벤트) |
 | `transfer` | [상담원 전환](#상담원-전환) |
 | `idle` | [무응답 처리](#무응답-처리) |
 
@@ -69,12 +70,13 @@ resource "koreaaitel_agent" "live" {
 
 | `configuration` 인자 | 설명 |
 | --- | --- |
-| `output_mode` | 필수. `realtime_voice` 또는 `live`. |
-| `llm.model` | 필수. [지원 모델](#내장-음성-id) |
-| `llm.voice` | 필수. [내장 음성 ID](#내장-음성-id) |
+| `output_mode` | 음성 설정 시 필수. `realtime_voice` 또는 `live`. |
+| `llm.model` | 음성 설정 시 필수. [지원 모델](#내장-음성-id) |
+| `llm.voice` | 음성 설정 시 필수. [내장 음성 ID](#내장-음성-id) |
 | `llm.provider` | 기본값은 `realtime_voice`에서 `openai-realtime`, `live`에서 `openai-live`. |
+| `language` | 기본 언어 코드. 신규 에이전트 기본값은 `ko`. |
 
-음성 설정을 생략하면 신규 에이전트는 GPT Realtime Mini와 Cartesia 기본 음성을 사용합니다. 기존 에이전트는 현재 음성을 사용합니다.
+`language`만 지정할 수 있습니다. 음성 설정을 생략하면 기존 에이전트는 현재 음성을 유지하고 신규 에이전트는 GPT Realtime Mini와 Cartesia 기본 음성을 사용합니다.
 
 ## 지식 검색
 
@@ -85,12 +87,39 @@ resource "koreaaitel_agent" "support" {
   configuration = {
     knowledge = {
       enabled = true
+      top_k   = 3
     }
   }
 }
 ```
 
-`knowledge.enabled`로 검색을 켜거나 끕니다. `knowledge`를 생략하면 현재 설정을 따릅니다. [지식 문서 리소스](https://github.com/koreaaitel/terraform-provider-koreaaitel/blob/main/docs/resources/agent_knowledge_document.md)
+| `configuration.knowledge` 인자 | 설명 |
+| --- | --- |
+| `enabled` | 등록한 지식 문서를 통화 중 검색할지 지정합니다. 신규 에이전트 기본값은 `false`. |
+| `top_k` | 한 번에 검색할 문서 조각 수. 1~10, 신규 에이전트 기본값은 5. |
+
+각 인자를 독립적으로 지정할 수 있습니다. 생략한 설정은 현재 값을 유지합니다. [지식 문서 리소스](https://github.com/koreaaitel/terraform-provider-koreaaitel/blob/main/docs/resources/agent_knowledge_document.md)
+
+## 통화 중 이벤트
+
+```hcl
+resource "koreaaitel_agent" "support" {
+  name = "고객센터"
+
+  live_events = {
+    events = ["transcript.final", "dtmf.received"]
+  }
+}
+```
+
+| 이벤트 | 설명 |
+| --- | --- |
+| `transcript.final` | 확정된 발화 텍스트 |
+| `transcript.partial` | 발화 중간의 텍스트 |
+| `dtmf.received` | 상대방이 누른 키 |
+| `dtmf.sent` | 에이전트가 전송한 키 |
+
+`events = []`로 수집을 끕니다. `live_events`를 생략하면 현재 설정을 유지합니다. [이벤트 조회 API](https://docs.koreaaitel.com/api-reference/claw-ops-api/calls/list-call-live-events) · [실시간 스트림 API](https://docs.koreaaitel.com/api-reference/claw-ops-api/calls/stream-call-live-events)
 
 ## 상담원 전환
 
