@@ -28,6 +28,7 @@ resource "koreaaitel_phone_number" "support" {
 | 인자 | 설명 |
 | --- | --- |
 | `name` | 에이전트 이름. 필수, 최대 80자. |
+| `prompt_timezone` | 현재 날짜와 시각을 제공할 IANA 시간대(예: `Asia/Seoul`, `America/New_York`). 생성 시 생략하면 서울, 수정 시 생략하면 기존 설정 유지. `"off"`로 해제. |
 | `instructions` | 에이전트 지침. 최대 16,000자. |
 | `greeting` | 연결 직후 에이전트가 먼저 인사할지 지정합니다. |
 | `max_duration_seconds` | 연결 후 최대 통화 시간. 10~7,200초, `0`은 제한 해제. |
@@ -145,6 +146,7 @@ elevenlabs_realtime = {
 ```hcl
 resource "koreaaitel_agent" "support" {
   name         = "상담"
+  prompt_timezone = "Asia/Seoul"
   instructions = file("prompt.md")
   language     = "ko"
   knowledge    = { enabled = true }

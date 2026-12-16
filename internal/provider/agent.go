@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
+	_ "time/tzdata"
 	"unicode/utf16"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -32,6 +34,7 @@ type agentModel struct {
 	AccountID           types.String `tfsdk:"account_id"`
 	AgentID             types.String `tfsdk:"agent_id"`
 	Name                types.String `tfsdk:"name"`
+	PromptTimezone      types.String `tfsdk:"prompt_timezone"`
 	Instructions        types.String `tfsdk:"instructions"`
 	Greeting            types.Bool   `tfsdk:"greeting"`
 	Configuration       types.Object `tfsdk:"configuration"`
@@ -52,9 +55,10 @@ type agentModel struct {
 }
 
 type agentFields struct {
-	Name         *string `json:"name,omitempty"`
-	Instructions *string `json:"instructions,omitempty"`
-	Greeting     *bool   `json:"greeting,omitempty"`
+	Name           *string `json:"name,omitempty"`
+	PromptTimezone *string `json:"promptTimezone,omitempty"`
+	Instructions   *string `json:"instructions,omitempty"`
+	Greeting       *bool   `json:"greeting,omitempty"`
 }
 
 type agentSettings struct {
@@ -95,6 +99,11 @@ func (*agentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 		"name": schema.StringAttribute{
 			Required:    true,
 			Description: "에이전트 이름입니다. 최대 80자입니다.",
+		},
+		"prompt_timezone": schema.StringAttribute{
+			Optional: true, Computed: true,
+			Description:   "현재 날짜와 시각을 시스템 지침에 추가할 IANA 시간대입니다. 생성 기본값은 Asia/Seoul이며 off로 끕니다.",
+			PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 		},
 		"instructions": schema.StringAttribute{
 			Optional:      true,
@@ -152,6 +161,14 @@ func (*agentResource) ValidateConfig(ctx context.Context, req resource.ValidateC
 		name := trimAPIWhitespace(config.Name.ValueString())
 		if name == "" || len(utf16.Encode([]rune(name))) > 80 {
 			resp.Diagnostics.AddAttributeError(path.Root("name"), "에이전트 이름이 올바르지 않습니다.", "이름은 앞뒤 공백을 제외하고 1~80자로 입력하세요.")
+		}
+	}
+	if !config.PromptTimezone.IsUnknown() && !config.PromptTimezone.IsNull() {
+		zone := config.PromptTimezone.ValueString()
+		if zone != "off" && zone != "UTC" {
+			if _, err := time.LoadLocation(zone); err != nil || !strings.Contains(zone, "/") {
+				resp.Diagnostics.AddAttributeError(path.Root("prompt_timezone"), "시간대가 올바르지 않습니다.", "Asia/Seoul 같은 IANA 시간대, UTC 또는 off를 사용하세요.")
+			}
 		}
 	}
 	if !config.Instructions.IsUnknown() && len(utf16.Encode([]rune(config.Instructions.ValueString()))) > 16000 {
@@ -244,6 +261,9 @@ func (r *agentResource) Create(ctx context.Context, req resource.CreateRequest, 
 	} else {
 		// 서버가 생성했을 수 있으므로 ID 없이 상태를 남겨 다음 적용에서 중복 생성을 막는다.
 		plan.AgentID = types.StringNull()
+		if plan.PromptTimezone.IsUnknown() {
+			plan.PromptTimezone = types.StringNull()
+		}
 		if plan.Instructions.IsUnknown() {
 			plan.Instructions = types.StringNull()
 		}
@@ -364,6 +384,9 @@ func (r *agentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 			return
 		}
 	}
+	if plan.PromptTimezone.IsUnknown() {
+		plan.PromptTimezone = state.PromptTimezone
+	}
 	if plan.Instructions.IsUnknown() {
 		plan.Instructions = state.Instructions
 	}
@@ -431,6 +454,7 @@ func (m *agentModel) readAgent(record agentRecord) {
 	if trimAPIWhitespace(m.Name.ValueString()) != *record.Name {
 		m.Name = types.StringValue(*record.Name)
 	}
+	m.PromptTimezone = types.StringPointerValue(record.PromptTimezone)
 	m.Instructions = types.StringPointerValue(record.Instructions)
 	m.Greeting = types.BoolPointerValue(record.Greeting)
 	m.readCallSettings(record.agentCallSettings)
@@ -456,6 +480,9 @@ func (m agentModel) changesFrom(previous agentModel, diags *diag.Diagnostics) ag
 	}
 	if !m.Instructions.IsUnknown() && !m.Instructions.Equal(previous.Instructions) {
 		changes.Instructions = m.Instructions.ValueStringPointer()
+	}
+	if !m.PromptTimezone.IsUnknown() && !m.PromptTimezone.Equal(previous.PromptTimezone) {
+		changes.PromptTimezone = m.PromptTimezone.ValueStringPointer()
 	}
 	changes.Greeting = changedBool(m.Greeting, previous.Greeting)
 	changes.agentCallSettings = m.changedCallSettings(previous)
@@ -506,6 +533,7 @@ func (c *client) requestAgent(ctx context.Context, method, id string, changes *a
 	}
 	if changes != nil && ((changes.Name != nil && *changes.Name != *record.Name) ||
 		(changes.Instructions != nil && *changes.Instructions != *record.Instructions) ||
+		(changes.PromptTimezone != nil && (record.PromptTimezone == nil || *changes.PromptTimezone != *record.PromptTimezone)) ||
 		!matchesBoolOption(changes.Greeting, record.Greeting)) {
 		return agentRecord{}, errors.New("API 응답의 에이전트 설정이 요청과 다릅니다.")
 	}
