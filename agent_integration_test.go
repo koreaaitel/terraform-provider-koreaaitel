@@ -202,6 +202,7 @@ func TestAgentVoiceConfigurationPlanValidation(t *testing.T) {
 type testAgentRecord struct {
 	AgentID      string `json:"agentId"`
 	Name         string `json:"name"`
+	Timezone     string `json:"-"`
 	Instructions string `json:"instructions"`
 	Greeting     bool   `json:"greeting"`
 }
@@ -298,6 +299,7 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		var changes struct {
 			testAgentCallSettings
 			Name          *string              `json:"name"`
+			Timezone      json.RawMessage      `json:"timezone"`
 			Instructions  *string              `json:"instructions"`
 			Greeting      *bool                `json:"greeting"`
 			Configuration json.RawMessage      `json:"configuration"`
@@ -327,6 +329,17 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		if changes.Instructions != nil {
 			f.record.Instructions = *changes.Instructions
+		}
+		if changes.Timezone != nil {
+			var zone *string
+			if json.Unmarshal(changes.Timezone, &zone) != nil || (zone != nil && *zone == "") {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			f.record.Timezone = ""
+			if zone != nil {
+				f.record.Timezone = *zone
+			}
 		}
 		if changes.Greeting != nil {
 			f.record.Greeting = *changes.Greeting
@@ -374,11 +387,42 @@ func (f *agentAPIFixture) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
+	var timezone *string
+	if f.record.Timezone != "" {
+		timezone = &f.record.Timezone
+	}
 	json.NewEncoder(w).Encode(struct {
+		Timezone *string `json:"timezone"`
 		testAgentRecord
 		testAgentCallSettings
 		Configuration json.RawMessage      `json:"configuration,omitempty"`
 		Idle          map[string]any       `json:"idle,omitempty"`
 		LiveEvents    *testAgentLiveEvents `json:"liveEvents,omitempty"`
-	}{f.record, f.callSettings, f.configuration, f.idle, f.liveEvents})
+	}{timezone, f.record, f.callSettings, f.configuration, f.idle, f.liveEvents})
+}
+
+func TestAgentTimezone(t *testing.T) {
+	api, tf := newAgentScenario(t, false)
+	tf.writeConfig(agentConfig(`  name = "clock"
+  timezone = "Invalid/Zone"`))
+	out, err := tf.run("plan", "-input=false", "-no-color")
+	tf.requireFailure(out, err, "시간대가 올바르지 않습니다.")
+	for i, zone := range []string{"America/New_York", "UTC", ""} {
+		tf.writeConfig(agentConfig("  name = \"clock\"\n  timezone = \"" + zone + "\"\n"))
+		action := "update"
+		if i == 0 {
+			action = "create"
+		}
+		tf.applyPlan(map[string]string{agentAddress: action})
+		api.requireAgent(t, testAgentRecord{AgentID: testAgentID, Name: "clock", Instructions: "기본 지침", Greeting: true, Timezone: zone})
+		tf.requirePlan(nil)
+	}
+	api.mu.Lock()
+	api.record.Timezone = "Asia/Seoul"
+	api.mu.Unlock()
+	tf.writeConfig(agentConfig(`  name = "clock"
+  timezone = null`))
+	tf.requirePlan(nil)
+	tf.writeConfig(agentConfig("  name = \"clock\"\n"))
+	tf.requirePlan(nil)
 }
