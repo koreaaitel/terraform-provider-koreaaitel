@@ -145,6 +145,17 @@ func TestAgentEngineLanguageOnlyCreate(t *testing.T) {
 func TestAgentEnginePlanValidation(t *testing.T) {
 	api, tf := newAgentScenario(t, false)
 	for _, tc := range []struct{ name, attributes, diagnostic string }{
+		{"gemini_voice", `
+  gemini_duplex = { voice = "marin" }`, "Gemini Duplex 설정 값이 올바르지 않습니다."},
+		{"gemini_thinking", `
+  gemini_duplex = { thinking_level = "default" }`, "Gemini Duplex 설정 값이 올바르지 않습니다."},
+		{"gemini_backchannel", `
+  gemini_duplex = { backchannel_frequency = "medium" }`, "Gemini Duplex 설정 값이 올바르지 않습니다."},
+		{"gemini_interruption", `
+  gemini_duplex = { interruption_frequency = "off" }`, "Gemini Duplex 설정 값이 올바르지 않습니다."},
+		{"gemini_idle", `
+  gemini_duplex = {}
+  idle = { enabled = true }`, "Gemini Duplex는 무응답 재안내를 지원하지 않습니다."},
 		{"two_engines", `
   openai_live = { model = "gpt-live-1.1", voice = "marin" }
   xai_realtime = { model = "grok-voice-3.0", voice = "luna" }`, "에이전트 엔진은 하나만 지정할 수 있습니다."},
@@ -284,5 +295,28 @@ func TestAgentEngineMigrationFromConfiguration(t *testing.T) {
 `))
 	tf.applyPlan(map[string]string{agentAddress: "update"})
 	api.requireConfiguration(t, want, 1)
+	tf.requirePlan(nil)
+}
+
+func TestGeminiDuplexEngine(t *testing.T) {
+	api, tf := newAgentScenario(t, false)
+	tf.writeConfig(agentConfig(`
+  name = "상담"
+  language = "ko"
+  gemini_duplex = {
+    voice = "Kore"
+    thinking_level = "high"
+    backchannel_frequency = "high"
+    interruption_frequency = "low"
+  }`))
+	tf.applyPlan(map[string]string{agentAddress: "create"})
+	api.requireConfiguration(t, `{"outputMode":"gemini_duplex","language":"ko","llm":{"provider":"gemini-live-duplex","model":"gemini-live-duplex-1","voice":"Kore","thinking_level":"high","backchannel_frequency":"high","interruption_frequency":"low"}}`, 1)
+	tf.requirePlan(nil)
+	tf.writeConfig(agentConfig(`
+  name = "상담"
+  language = "ko"
+  gemini_duplex = { voice = "Puck" }`))
+	tf.applyPlan(map[string]string{agentAddress: "update"})
+	api.requireConfiguration(t, `{"outputMode":"gemini_duplex","language":"ko","llm":{"provider":"gemini-live-duplex","model":"gemini-live-duplex-1","voice":"Puck","thinking_level":"high","backchannel_frequency":"high","interruption_frequency":"low"}}`, 2)
 	tf.requirePlan(nil)
 }

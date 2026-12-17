@@ -35,7 +35,7 @@ resource "koreaaitel_phone_number" "support" {
 | `begin_message_delay_ms` | 발신 전화가 연결된 뒤 첫 인사까지 기다리는 시간. `greeting = true`일 때 적용되며 0~5,000ms를 지정합니다. |
 | `outbound_prewarm` | 발신 전화에 상대가 응답하기 전에 첫 인사를 준비할지 지정합니다. 신규 에이전트 기본값은 `true`. |
 | `language` | 기본 언어 코드. 신규 에이전트 기본값은 `ko`. |
-| 엔진 블록 | [엔진](#엔진) 중 하나: `openai_realtime`, `openai_live`, `xai_realtime`, `elevenlabs_realtime`, `elevenlabs_agent`, `pipeline` |
+| 엔진 블록 | [엔진](#엔진) 중 하나: `openai_realtime`, `openai_live`, `gemini_duplex`, `xai_realtime`, `elevenlabs_realtime`, `elevenlabs_agent`, `pipeline` |
 | `knowledge` | [지식 검색](#지식-검색) |
 | `configuration` | 사용 중단 예정. [기존 configuration에서 옮기기](#기존-configuration에서-옮기기) |
 | `live_events` | [통화 중 이벤트](#통화-중-이벤트) |
@@ -46,12 +46,13 @@ resource "koreaaitel_phone_number" "support" {
 
 ## 엔진
 
-에이전트가 듣고 말하는 방식을 엔진 블록 하나로 고릅니다. 블록 이름은 API의 `llm.provider` 값과 같습니다. 엔진 블록은 하나만 지정할 수 있고, 다른 블록으로 바꾸면 같은 에이전트에서 엔진만 바뀝니다(에이전트 ID는 그대로입니다).
+에이전트가 듣고 말하는 방식을 엔진 블록 하나로 고릅니다. 엔진 블록은 하나만 지정할 수 있고, 다른 블록으로 바꾸면 같은 에이전트에서 엔진만 바뀝니다(에이전트 ID는 그대로입니다).
 
 | 블록 | 엔진 | 목소리 |
 | --- | --- | --- |
 | `openai_realtime` | OpenAI Realtime | 모델 내장 음성(`voice`) 또는 외부 TTS(`tts`) |
 | `openai_live` | OpenAI GPT-Live(전이중) | 모델 내장 음성 |
+| `gemini_duplex` | Gemini Live Duplex 1(실험) | Fola, Kore, Puck |
 | `xai_realtime` | xAI Grok Voice | 모델 내장 음성 |
 | `elevenlabs_realtime` | ElevenLabs Realtime | ElevenLabs 음성 |
 | `elevenlabs_agent` | ElevenLabs 에이전트 | ElevenLabs 음성 |
@@ -108,6 +109,34 @@ openai_live = {
 | --- | --- |
 | `model` | 필수. `gpt-live-1.1`. |
 | `voice` | 필수. [내장 음성 ID](#내장-음성-id) |
+
+### gemini_duplex
+
+```hcl
+language = "ko"
+greeting = true
+
+gemini_duplex = {
+  voice                  = "Kore"
+  thinking_level         = "high"
+  backchannel_frequency  = "high"
+  interruption_frequency = "low"
+}
+```
+
+모델은 `gemini-live-duplex-1`로 고정됩니다. 한국어는 실험 단계이며 `language`는 대화 지침에만 반영됩니다.
+`greeting = true`는 먼저 인사하도록 요청합니다. 실제 인사 시점과 표현은 모델이 결정합니다.
+
+| 설정 | 가능한 값 | 새 에이전트 기본값 |
+| --- | --- | --- |
+| `voice` | `Fola`, `Kore`, `Puck` | `Fola` |
+| `thinking_level` | `low`, `medium`, `high` | `medium` |
+| `backchannel_frequency` | `low`, `default`, `high` | `default` |
+| `interruption_frequency` | `low`, `default`, `high` | `default` |
+
+같은 엔진에서 생략한 값은 기존 설정을 유지합니다. 두 빈도는 모델 지침으로 전달되며 정확한 횟수를 보장하지 않습니다.
+외부 STT·TTS, VAD, 무응답 재안내는 지원하지 않습니다.
+무응답 재안내를 사용하던 에이전트는 `idle = { enabled = false }`로 꺼 주세요.
 
 ### xai_realtime
 

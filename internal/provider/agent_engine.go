@@ -124,6 +124,19 @@ var agentEngines = []agentEngine{
 		mode: constMode("live"),
 	},
 	{
+		name:     "gemini_duplex",
+		provider: "gemini-live-duplex",
+		model:    "gemini-live-duplex-1",
+		desc:     "Gemini Live Duplex 1 전이중 음성 모델입니다. 한국어는 실험 단계입니다.",
+		llm: map[string]engineLeaf{
+			"voice":                  stringLeaf("voice", false, "모델 내장 음성입니다. Fola, Kore, Puck."),
+			"thinking_level":         stringLeaf("thinking_level", false, "추론 강도입니다. low, medium, high."),
+			"backchannel_frequency":  stringLeaf("backchannel_frequency", false, "AI 맞장구 빈도입니다. low, default, high."),
+			"interruption_frequency": stringLeaf("interruption_frequency", false, "AI 끼어들기 빈도입니다. low, default, high."),
+		},
+		mode: constMode("gemini_duplex"),
+	},
+	{
 		name:     "xai_realtime",
 		provider: "xai-realtime",
 		desc:     "xAI Grok Voice 실시간 음성 모델입니다.",
@@ -254,7 +267,7 @@ func (e agentEngine) schema() schema.SingleNestedAttribute {
 
 // engines returns the engine blocks in agentEngines order.
 func (m *agentModel) engines() []*types.Object {
-	return []*types.Object{&m.OpenAIRealtime, &m.OpenAILive, &m.XAIRealtime, &m.ElevenLabsRealtime, &m.ElevenLabsAgent, &m.Pipeline}
+	return []*types.Object{&m.OpenAIRealtime, &m.OpenAILive, &m.GeminiDuplex, &m.XAIRealtime, &m.ElevenLabsRealtime, &m.ElevenLabsAgent, &m.Pipeline}
 }
 
 func (m *agentModel) selectedEngine() (agentEngine, types.Object, bool) {
@@ -374,6 +387,25 @@ func (m *agentModel) validateAgentRuntime(diags *diag.Diagnostics) {
 			} else if known(fields["voice"]) && !slices.Contains(voices, text(fields["voice"])) {
 				diags.AddAttributeError(p.AtName("voice"), "모델에서 지원하지 않는 음성입니다.",
 					fmt.Sprintf("%q 모델에서 %q를 사용할 수 없습니다. koreaaitel_agent 문서의 ‘내장 음성 ID’에서 확인하세요.", text(fields["model"]), text(fields["voice"])))
+			}
+		}
+	case "gemini_duplex":
+		check := func(key string, choices ...string) {
+			if v := fields[key]; known(v) && !slices.Contains(choices, text(v)) {
+				diags.AddAttributeError(p.AtName(key), "Gemini Duplex 설정 값이 올바르지 않습니다.",
+					key+"에 "+strings.Join(choices, ", ")+" 중 하나를 입력하세요.")
+			}
+		}
+		check("voice", "Fola", "Kore", "Puck")
+		check("thinking_level", "low", "medium", "high")
+		check("backchannel_frequency", "low", "default", "high")
+		check("interruption_frequency", "low", "default", "high")
+		if known(m.Idle) {
+			idle := m.Idle.Attributes()
+			enabled := idle["enabled"].(types.Bool)
+			if enabled.ValueBool() || !idle["timeout"].IsNull() || !idle["prompt"].IsNull() || !idle["max_nudges"].IsNull() {
+				diags.AddAttributeError(path.Root("idle"), "Gemini Duplex는 무응답 재안내를 지원하지 않습니다.",
+					"idle을 생략하거나 기존 설정을 끄려면 idle = { enabled = false }를 사용하세요.")
 			}
 		}
 	case "elevenlabs_realtime":

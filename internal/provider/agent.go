@@ -48,6 +48,7 @@ type agentModel struct {
 	Knowledge           types.Object `tfsdk:"knowledge"`
 	OpenAIRealtime      types.Object `tfsdk:"openai_realtime"`
 	OpenAILive          types.Object `tfsdk:"openai_live"`
+	GeminiDuplex        types.Object `tfsdk:"gemini_duplex"`
 	XAIRealtime         types.Object `tfsdk:"xai_realtime"`
 	ElevenLabsRealtime  types.Object `tfsdk:"elevenlabs_realtime"`
 	ElevenLabsAgent     types.Object `tfsdk:"elevenlabs_agent"`
