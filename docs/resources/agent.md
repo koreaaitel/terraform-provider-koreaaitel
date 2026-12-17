@@ -52,7 +52,7 @@ resource "koreaaitel_phone_number" "support" {
 | --- | --- | --- |
 | `openai_realtime` | OpenAI Realtime | 모델 내장 음성(`voice`) 또는 외부 TTS(`tts`) |
 | `openai_live` | OpenAI GPT-Live(전이중) | 모델 내장 음성 |
-| `gemini_duplex` | Gemini Live Duplex 1(실험) | Fola, Kore, Puck |
+| `gemini_duplex` | Gemini Live Duplex 1 | Fola, Kore, Puck |
 | `xai_realtime` | xAI Grok Voice | 모델 내장 음성 |
 | `elevenlabs_realtime` | ElevenLabs Realtime | ElevenLabs 음성 |
 | `elevenlabs_agent` | ElevenLabs 에이전트 | ElevenLabs 음성 |
@@ -124,7 +124,7 @@ gemini_duplex = {
 }
 ```
 
-모델은 `gemini-live-duplex-1`로 고정됩니다. 한국어는 실험 단계이며 `language`는 대화 지침에만 반영됩니다.
+모델은 `gemini-live-duplex-1`로 고정됩니다. `language`는 대화 지침에만 반영됩니다.
 `greeting = true`는 먼저 인사하도록 요청합니다. 실제 인사 시점과 표현은 모델이 결정합니다.
 
 | 설정 | 가능한 값 | 새 에이전트 기본값 |

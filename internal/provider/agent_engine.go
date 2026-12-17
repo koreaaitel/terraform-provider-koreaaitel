@@ -127,7 +127,7 @@ var agentEngines = []agentEngine{
 		name:     "gemini_duplex",
 		provider: "gemini-live-duplex",
 		model:    "gemini-live-duplex-1",
-		desc:     "Gemini Live Duplex 1 전이중 음성 모델입니다. 한국어는 실험 단계입니다.",
+		desc:     "Gemini Live Duplex 1 전이중 음성 모델입니다. 첫 인사 시점은 모델이 결정합니다.",
 		llm: map[string]engineLeaf{
 			"voice":                  stringLeaf("voice", false, "모델 내장 음성입니다. Fola, Kore, Puck."),
 			"thinking_level":         stringLeaf("thinking_level", false, "추론 강도입니다. low, medium, high."),
